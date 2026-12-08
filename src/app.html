@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cache Hit Monitor</title>
+    <style>
+      :root {
+        --bg-primary: var(--color-background-primary, #f7f8fa);
+        --bg-secondary: var(--color-background-secondary, #ffffff);
+        --bg-tertiary: var(--color-background-tertiary, #eef1f6);
+        --text-primary: var(--color-text-primary, #171b21);
+        --text-secondary: var(--color-text-secondary, #525d6b);
+        --text-tertiary: var(--color-text-tertiary, #7a8594);
+        --border-primary: var(--color-border-primary, #dfe4ec);
+        --border-secondary: var(--color-border-secondary, #edf0f5);
+        --c-success: var(--color-text-success, #16803c);
+        --c-warning: var(--color-text-warning, #b45309);
+        --c-danger: var(--color-text-danger, #c81e1e);
+        --c-info: var(--color-text-info, #0284c7);
+        --tint-success: rgba(22, 128, 60, 0.11);
+        --tint-warning: rgba(180, 83, 9, 0.11);
+        --tint-danger: rgba(200, 30, 30, 0.11);
+        --tint-info: rgba(2, 132, 199, 0.11);
+        --font-main: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+        --font-code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --radius-lg: 12px;
+        --radius-md: 8px;
+        --radius-sm: 6px;
+      }
+
+      [data-theme="dark"] {
+        --bg-primary: var(--color-background-primary, #0f1217);
+        --bg-secondary: var(--color-background-secondary, #161b22);
+        --bg-tertiary: var(--color-background-tertiary, #212733);
+        --text-primary: var(--color-text-primary, #edf2f7);
+        --text-secondary: var(--color-text-secondary, #9aa5b5);
+        --text-tertiary: var(--color-text-tertiary, #727e8f);
+        --border-primary: var(--color-border-primary, #2a323e);
+        --border-secondary: var(--color-border-secondary, #202631);
+        --c-success: var(--color-text-success, #34d399);
+        --c-warning: var(--color-text-warning, #fbbf24);
+        --c-danger: var(--color-text-danger, #f87171);
+        --c-info: var(--color-text-info, #38bdf8);
+        --tint-success: rgba(52, 211, 153, 0.14);
+        --tint-warning: rgba(251, 191, 36, 0.14);
+        --tint-danger: rgba(248, 113, 113, 0.14);
+        --tint-info: rgba(56, 189, 248, 0.14);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-family: var(--font-main);
+        font-size: 13px;
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .app-shell {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      /* Topbar */
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-lg);
+        padding: 8px 10px;
+      }
+
+      .topbar-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 700;
+        font-size: 13px;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+        flex-shrink: 0;
+      }
+
+      .brand-icon {
+        width: 18px;
+        height: 18px;
+        color: var(--c-info);
+        flex-shrink: 0;
+      }
+
+      .nav-tabs {
+        display: inline-flex;
+        align-items: center;
+        background: var(--bg-tertiary);
+        border: 1px solid var(--border-secondary);
+        border-radius: 999px;
+        padding: 2px;
+        gap: 2px;
+        overflow-x: auto;
+        max-width: 100%;
+      }
+
+      .nav-tab {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--text-secondary);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 4px 10px;
+        border-radius: 999px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .nav-tab:hover {
+        color: var(--text-primary);
+      }
+
+      .nav-tab.is-active {
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      }
+
+      .topbar-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .sync-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        color: var(--text-tertiary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--c-success);
+        box-shadow: 0 0 0 0 var(--tint-success);
+        animation: pulse 2.4s infinite;
+      }
+
+      @keyframes pulse {
+        0% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.45;
+          transform: scale(0.88);
+        }
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-primary);
+        background: var(--bg-tertiary);
+        color: var(--text-secondary);
+        cursor: pointer;
+        transition: color 0.15s ease, border-color 0.15s ease;
+      }
+
+      .icon-btn:hover:not(:disabled) {
+        color: var(--text-primary);
+        border-color: var(--text-tertiary);
+      }
+
+      .icon-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+
+      .icon-btn.is-spinning svg {
+        animation: spin 0.7s linear infinite;
+      }
+
+      @keyframes spin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      /* Shared Utilities */
+      .view-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .view-pane[hidden] {
+        display: none;
+      }
+
+      .error-banner {
+        padding: 9px 12px;
+        border-radius: var(--radius-md);
+        border: 1px solid var(--c-danger);
+        background: var(--tint-danger);
+        color: var(--c-danger);
+        font-size: 12px;
+      }
+
+      .card {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-lg);
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .card-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        letter-spacing: 0.01em;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .link-btn {
+        appearance: none;
+        background: transparent;
+        border: none;
+        padding: 2px 4px;
+        color: var(--c-info);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+
+      .link-btn:hover {
+        text-decoration: underline;
+      }
+
+      .mono-num {
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .rate-high {
+        color: var(--c-success);
+      }
+      .rate-mid {
+        color: var(--c-warning);
+      }
+      .rate-low {
+        color: var(--c-danger);
+      }
+      .rate-none {
+        color: var(--text-tertiary);
+      }
+
+      .fill-high {
+        background: var(--c-success);
+      }
+      .fill-mid {
+        background: var(--c-warning);
+      }
+      .fill-low {
+        background: var(--c-danger);
+      }
+      .fill-none {
+        background: var(--border-primary);
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--bg-tertiary);
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .badge-hot {
+        background: var(--tint-success);
+        color: var(--c-success);
+      }
+      .badge-mid {
+        background: var(--tint-warning);
+        color: var(--c-warning);
+      }
+      .badge-cold {
+        background: var(--tint-danger);
+        color: var(--c-danger);
+      }
+      .badge-cp {
+        background: var(--tint-info);
+        color: var(--c-info);
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 12px;
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 12px;
+      }
+
+      .grid-4 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        gap: 10px;
+      }
+
+      /* Hero Card (Overview Today) */
+      .hero-card {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-lg);
+        padding: 16px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 18px;
+      }
+
+      .gauge-wrap {
+        position: relative;
+        width: 112px;
+        height: 112px;
+        flex-shrink: 0;
+      }
+
+      .gauge-svg {
+        width: 112px;
+        height: 112px;
+        transform: rotate(-90deg);
+      }
+
+      .gauge-track {
+        fill: none;
+        stroke: var(--bg-tertiary);
+        stroke-width: 10;
+      }
+
+      .gauge-arc {
+        fill: none;
+        stroke-width: 10;
+        stroke-linecap: round;
+        transition: stroke-dashoffset 0.35s ease, stroke 0.25s ease;
+      }
+
+      .gauge-arc.arc-high {
+        stroke: var(--c-success);
+      }
+      .gauge-arc.arc-mid {
+        stroke: var(--c-warning);
+      }
+      .gauge-arc.arc-low {
+        stroke: var(--c-danger);
+      }
+      .gauge-arc.arc-none {
+        stroke: var(--border-primary);
+      }
+
+      .gauge-center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+      }
+
+      .gauge-pct {
+        font-size: 21px;
+        font-weight: 700;
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+        line-height: 1.1;
+      }
+
+      .gauge-label {
+        font-size: 10px;
+        color: var(--text-tertiary);
+        margin-top: 2px;
+      }
+
+      .hero-body {
+        flex: 1 1 240px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .hero-top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .hero-title {
+        font-size: 15px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .hero-sub {
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .hero-metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        padding-top: 4px;
+        border-top: 1px solid var(--border-secondary);
+      }
+
+      .metric-box {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .metric-label {
+        font-size: 11px;
+        color: var(--text-tertiary);
+      }
+
+      .metric-val {
+        font-size: 14px;
+        font-weight: 600;
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* KPI & Bars */
+      .kpi-big {
+        font-size: 28px;
+        font-weight: 700;
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+        line-height: 1.1;
+      }
+
+      .kpi-sub {
+        font-size: 12px;
+        color: var(--text-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .progress-track {
+        width: 100%;
+        height: 7px;
+        background: var(--bg-tertiary);
+        border-radius: 999px;
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        height: 100%;
+        border-radius: 999px;
+        transition: width 0.25s ease;
+      }
+
+      .stacked-bar {
+        display: flex;
+        width: 100%;
+        height: 8px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: var(--bg-tertiary);
+      }
+
+      .stacked-cache {
+        background: var(--c-success);
+        height: 100%;
+        transition: width 0.25s ease;
+      }
+
+      .stacked-uncached {
+        background: var(--c-warning);
+        opacity: 0.75;
+        height: 100%;
+        transition: width 0.25s ease;
+      }
+
+      /* Recent Active List & Conversation Cards */
+      .conv-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .conv-row {
+        width: 100%;
+        text-align: left;
+        background: var(--bg-primary);
+        border: 1px solid var(--border-secondary);
+        border-radius: var(--radius-md);
+        padding: 10px 12px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        cursor: pointer;
+        font-family: inherit;
+        color: inherit;
+        transition: border-color 0.15s ease, transform 0.12s ease;
+      }
+
+      .conv-row:hover {
+        border-color: var(--c-info);
+        transform: translateY(-1px);
+      }
+
+      .conv-row-main {
+        flex: 1 1 200px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .conv-row-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .conv-row-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--text-tertiary);
+      }
+
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: var(--bg-tertiary);
+        color: var(--text-secondary);
+        font-size: 11px;
+      }
+
+      .conv-row-right {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 4px;
+        min-width: 120px;
+      }
+
+      .conv-row-rate {
+        font-size: 16px;
+        font-weight: 700;
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .mini-bar-track {
+        width: 96px;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--bg-tertiary);
+        overflow: hidden;
+      }
+
+      .mini-bar-fill {
+        height: 100%;
+        border-radius: 999px;
+      }
+
+      .conv-row-tokens {
+        font-size: 11px;
+        color: var(--text-tertiary);
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Controls / Filter Bar */
+      .controls-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-lg);
+        padding: 10px 12px;
+      }
+
+      .segmented {
+        display: inline-flex;
+        background: var(--bg-tertiary);
+        border-radius: var(--radius-sm);
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .seg-btn {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--text-secondary);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 4px 10px;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+
+      .seg-btn.is-active {
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      }
+
+      .input-field,
+      .select-field {
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-sm);
+        padding: 6px 10px;
+        font-size: 12px;
+        font-family: inherit;
+        outline: none;
+      }
+
+      .input-field:focus,
+      .select-field:focus {
+        border-color: var(--c-info);
+      }
+
+      .input-search {
+        flex: 1 1 200px;
+        min-width: 140px;
+      }
+
+      .select-conv {
+        flex: 1 1 220px;
+        min-width: 0;
+      }
+
+      .btn-secondary {
+        background: var(--bg-tertiary);
+        color: var(--text-primary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-sm);
+        padding: 5px 10px;
+        font-size: 12px;
+        font-family: inherit;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .btn-secondary:hover {
+        border-color: var(--c-info);
+      }
+
+      .stat-tile {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        border-radius: var(--radius-md);
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .stat-tile-label {
+        font-size: 11px;
+        color: var(--text-tertiary);
+      }
+
+      .stat-tile-val {
+        font-size: 18px;
+        font-weight: 700;
+        font-family: var(--font-code);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .stat-tile-sub {
+        font-size: 11px;
+        color: var(--text-secondary);
+      }
+
+      /* Charts */
+      .inspector-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-primary);
+        border: 1px solid var(--border-secondary);
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .svg-chart {
+        width: 100%;
+        display: block;
+        user-select: none;
+      }
+
+      .grid-line {
+        stroke: var(--border-primary);
+        stroke-dasharray: 3 3;
+        stroke-width: 1;
+        opacity: 0.7;
+      }
+
+      .axis-line {
+        stroke: var(--border-primary);
+        stroke-width: 1;
+      }
+
+      .axis-text {
+        fill: var(--text-tertiary);
+        font-size: 10px;
+        font-family: var(--font-code);
+      }
+
+      .chart-slot {
+        cursor: pointer;
+      }
+
+      .chart-hit-bg {
+        fill: transparent;
+      }
+
+      .chart-slot:hover .chart-hit-bg,
+      .chart-slot.is-active .chart-hit-bg {
+        fill: var(--bg-tertiary);
+        opacity: 0.55;
+      }
+
+      .bar-high {
+        fill: var(--c-success);
+        opacity: 0.84;
+      }
+      .bar-mid {
+        fill: var(--c-warning);
+        opacity: 0.84;
+      }
+      .bar-low {
+        fill: var(--c-danger);
+        opacity: 0.84;
+      }
+      .bar-empty {
+        fill: var(--border-secondary);
+        opacity: 0.8;
+      }
+
+      .chart-slot.is-active .bar-high,
+      .chart-slot.is-active .bar-mid,
+      .chart-slot.is-active .bar-low,
+      .chart-slot:hover .bar-high,
+      .chart-slot:hover .bar-mid,
+      .chart-slot:hover .bar-low {
+        opacity: 1;
+      }
+
+      .bar-checkpoint {
+        stroke: var(--c-info);
+        stroke-width: 1.5;
+      }
+
+      .dot-checkpoint {
+        fill: var(--c-info);
+      }
+
+      .trend-line {
+        fill: none;
+        stroke: var(--c-info);
+        stroke-width: 1.75;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        pointer-events: none;
+      }
+
+      .trend-dot {
+        fill: var(--bg-secondary);
+        stroke: var(--c-info);
+        stroke-width: 1.75;
+        pointer-events: none;
+      }
+
+      /* Tables */
+      .table-wrap {
+        width: 100%;
+        overflow-x: auto;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+
+      th {
+        text-align: left;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text-tertiary);
+        border-bottom: 1px solid var(--border-primary);
+        padding: 6px;
+        white-space: nowrap;
+      }
+
+      td {
+        padding: 6px;
+        border-bottom: 1px solid var(--border-secondary);
+        white-space: nowrap;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      .inline-rate {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .tiny-track {
+        width: 44px;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--bg-tertiary);
+        overflow: hidden;
+      }
+
+      .tiny-fill {
+        height: 100%;
+        border-radius: 999px;
+      }
+
+      .tag {
+        display: inline-block;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 4px;
+      }
+      .tag-step {
+        background: var(--bg-tertiary);
+        color: var(--text-secondary);
+      }
+      .tag-cp {
+        background: var(--tint-info);
+        color: var(--c-info);
+      }
+      .tag-cold {
+        background: var(--tint-danger);
+        color: var(--c-danger);
+      }
+      .tag-archived {
+        background: var(--bg-tertiary);
+        color: var(--text-tertiary);
+        border: 1px dashed var(--border-primary);
+      }
+
+      .empty-box {
+        text-align: center;
+        color: var(--text-tertiary);
+        padding: 20px 10px;
+        font-size: 12px;
+      }
+
+      @media (max-width: 520px) {
+        .app-shell {
+          padding: 8px;
+          gap: 10px;
+        }
+        .brand-text {
+          display: none;
+        }
+        .hero-card {
+          padding: 12px;
+          gap: 12px;
+        }
+        .gauge-wrap {
+          width: 96px;
+          height: 96px;
+        }
+        .gauge-svg {
+          width: 96px;
+          height: 96px;
+        }
+        .hero-metrics {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand" title="Cache Hit Monitor">
+            <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" stroke-linejoin="round" />
+            </svg>
+            <span class="brand-text">Cache Monitor</span>
+          </div>
+          <nav class="nav-tabs" role="tablist" aria-label="视图模式">
+            <button class="nav-tab is-active" data-tab="overview" role="tab" aria-selected="true" type="button">概览</button>
+            <button class="nav-tab" data-tab="trends" role="tab" aria-selected="false" type="button">按天趋势</button>
+            <button class="nav-tab" data-tab="conversations" role="tab" aria-selected="false" type="button">全部对话</button>
+            <button class="nav-tab" data-tab="detail" role="tab" aria-selected="false" type="button">逐轮详情</button>
+          </nav>
+        </div>
+        <div class="topbar-right">
+          <span class="sync-pill" title="每 10 秒静默自动同步">
+            <span class="live-dot"></span>
+            <span id="status-text">连接中...</span>
+          </span>
+          <button id="refresh-btn" class="icon-btn" type="button" title="立即刷新" aria-label="立即刷新">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="error-banner" class="error-banner" hidden></div>
+
+      <!-- View 1: Overview -->
+      <section id="view-overview" class="view-pane">
+        <div class="hero-card">
+          <div class="gauge-wrap">
+            <svg class="gauge-svg" viewBox="0 0 100 100" aria-hidden="true">
+              <circle class="gauge-track" cx="50" cy="50" r="40" />
+              <circle id="ov-today-arc" class="gauge-arc arc-none" cx="50" cy="50" r="40" stroke-dasharray="251.33" stroke-dashoffset="251.33" />
+            </svg>
+            <div class="gauge-center">
+              <div id="ov-today-pct" class="gauge-pct rate-none">--</div>
+              <div class="gauge-label">今日平均</div>
+            </div>
+          </div>
+          <div class="hero-body">
+            <div class="hero-top">
+              <span class="hero-title">今日平均缓存命中率</span>
+              <span id="ov-today-delta" class="badge">--</span>
+            </div>
+            <div id="ov-today-sub" class="hero-sub">正在读取今日对话日志...</div>
+            <div class="hero-metrics">
+              <div class="metric-box">
+                <span class="metric-label">今日 Cache Read</span>
+                <span id="ov-today-cache" class="metric-val">--</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">今日 Uncached</span>
+                <span id="ov-today-uncached" class="metric-val">--</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">今日步数 / 冷启动</span>
+                <span id="ov-today-steps" class="metric-val">--</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-header">
+              <span class="card-title">当前活跃对话</span>
+              <span id="ov-active-badge" class="badge">--</span>
+            </div>
+            <div id="ov-active-title" class="kpi-sub" style="font-weight: 600; color: var(--text-primary)">--</div>
+            <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px">
+              <span id="ov-active-rate" class="kpi-big rate-none">--</span>
+              <span id="ov-active-latest" class="kpi-sub">最新步: --</span>
+            </div>
+            <div class="progress-track">
+              <div id="ov-active-bar" class="progress-fill fill-none" style="width: 0%"></div>
+            </div>
+            <div class="card-header" style="margin-top: 2px">
+              <span id="ov-active-meta" class="kpi-sub">--</span>
+              <button id="ov-goto-detail" class="link-btn" type="button">查看逐轮 →</button>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <span class="card-title">全局累计表现</span>
+              <span id="ov-global-convs" class="badge">--</span>
+            </div>
+            <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px">
+              <span id="ov-global-rate" class="kpi-big rate-none">--</span>
+              <span id="ov-global-steps" class="kpi-sub">--</span>
+            </div>
+            <div class="stacked-bar" title="绿色: Cache Read | 橙色: Uncached Input">
+              <div id="ov-global-cache-bar" class="stacked-cache" style="width: 0%"></div>
+              <div id="ov-global-uncached-bar" class="stacked-uncached" style="width: 0%"></div>
+            </div>
+            <div class="card-header" style="margin-top: 2px">
+              <span id="ov-global-tokens" class="kpi-sub">--</span>
+              <span id="ov-period-summary" class="kpi-sub">--</span>
+            </div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-header">
+            <span class="card-title">近期按天命中率趋势（近 14 天）</span>
+            <button id="ov-goto-trends" class="link-btn" type="button">30 / 90 天完整趋势 →</button>
+          </div>
+          <div id="ov-mini-chart">
+            <div class="empty-box">加载中...</div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <span class="card-title">最近活跃对话（点击查看逐轮）</span>
+            <button id="ov-goto-convs" class="link-btn" type="button">查看全部对话 →</button>
+          </div>
+          <div id="ov-recent-convs" class="conv-list">
+            <div class="empty-box">加载中...</div>
+          </div>
+        </article>
+      </section>
+
+      <!-- View 2: Daily Trends -->
+      <section id="view-trends" class="view-pane" hidden>
+        <div class="controls-bar">
+          <div class="card-title">按天缓存命中趋势</div>
+          <div class="segmented" role="group" aria-label="时间范围">
+            <button class="seg-btn is-active" data-days="30" type="button">近 30 天</button>
+            <button class="seg-btn" data-days="90" type="button">近 90 天</button>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div class="stat-tile">
+            <span class="stat-tile-label">区间加权命中率</span>
+            <span id="tr-kpi-rate" class="stat-tile-val rate-none">--</span>
+            <span id="tr-kpi-range" class="stat-tile-sub">--</span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-tile-label">活跃天数</span>
+            <span id="tr-kpi-days" class="stat-tile-val">--</span>
+            <span id="tr-kpi-steps" class="stat-tile-sub">--</span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-tile-label">最佳命中日</span>
+            <span id="tr-kpi-best" class="stat-tile-val rate-high">--</span>
+            <span id="tr-kpi-best-date" class="stat-tile-sub">--</span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-tile-label">区间节省 Cache Read</span>
+            <span id="tr-kpi-cache" class="stat-tile-val">--</span>
+            <span id="tr-kpi-uncached" class="stat-tile-sub">--</span>
+          </div>
+        </div>
+
+        <article class="card">
+          <div class="card-header">
+            <span class="card-title">每日加权平均命中率</span>
+            <span class="kpi-sub">悬停或点击柱条查看当日详情</span>
+          </div>
+          <div id="tr-inspector" class="inspector-bar">移动鼠标到柱条查看明细</div>
+          <div id="tr-chart-container">
+            <div class="empty-box">加载中...</div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <span class="card-title">活跃日期明细（按日期倒序）</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>对话数</th>
+                  <th>步数 (冷)</th>
+                  <th>平均命中率</th>
+                  <th>Cache Read</th>
+                  <th>Uncached</th>
+                  <th>Output</th>
+                </tr>
+              </thead>
+              <tbody id="tr-table-body">
+                <tr>
+                  <td colspan="7" class="empty-box">加载中...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- View 3: All Conversations -->
+      <section id="view-conversations" class="view-pane" hidden>
+        <div class="controls-bar">
+          <input
+            id="conv-search"
+            class="input-field input-search"
+            type="search"
+            placeholder="搜索对话标题、模型或 ID..."
+            aria-label="搜索对话"
+          />
+          <select id="conv-status-filter" class="select-field" aria-label="状态筛选">
+            <option value="all">状态：全部</option>
+            <option value="active">状态：保留中</option>
+            <option value="deleted">状态：已删除</option>
+          </select>
+          <select id="conv-sort" class="select-field" aria-label="排序方式">
+            <option value="recent">排序：最近活跃</option>
+            <option value="rate_desc">排序：命中率从高到低</option>
+            <option value="rate_asc">排序：命中率从低到高</option>
+            <option value="tokens_desc">排序：输入总量最多</option>
+          </select>
+          <span id="conv-count" class="badge">--</span>
+        </div>
+
+        <div id="conv-all-list" class="conv-list">
+          <div class="empty-box">加载中...</div>
+        </div>
+      </section>
+
+      <!-- View 4: Step Detail -->
+      <section id="view-detail" class="view-pane" hidden>
+        <div class="controls-bar">
+          <select id="detail-conv-select" class="select-field select-conv" aria-label="选择对话">
+            <option value="">⚡ 自动跟随最新对话</option>
+          </select>
+          <span id="dt-deleted-badge" class="badge" hidden>已删除对话（来自持久化记录）</span>
+          <button id="btn-auto-follow" class="btn-secondary" type="button" hidden>⚡ 切回自动跟随</button>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-header">
+              <span class="card-title">对话平均命中率</span>
+            </div>
+            <div id="dt-overall-rate" class="kpi-big rate-none">--</div>
+            <div class="stacked-bar">
+              <div id="dt-cache-bar" class="stacked-cache" style="width: 0%"></div>
+              <div id="dt-uncached-bar" class="stacked-uncached" style="width: 0%"></div>
+            </div>
+            <div id="dt-overall-sub" class="kpi-sub">--</div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <span class="card-title">最新一步命中率</span>
+              <span id="dt-latest-badge" class="badge">--</span>
+            </div>
+            <div id="dt-latest-rate" class="kpi-big rate-none">--</div>
+            <div id="dt-latest-sub" class="kpi-sub">--</div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <span class="card-title">Token 分布明细</span>
+            </div>
+            <div class="grid-2" style="gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr))">
+              <div class="metric-box">
+                <span class="metric-label">Cache Read</span>
+                <span id="dt-tok-cache" class="metric-val">--</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Uncached Input</span>
+                <span id="dt-tok-uncached" class="metric-val">--</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Output</span>
+                <span id="dt-tok-output" class="metric-val">--</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Steps (冷启动)</span>
+                <span id="dt-tok-steps" class="metric-val">--</span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-header">
+            <span class="card-title">逐轮缓存命中率柱状图</span>
+            <span id="dt-chart-caption" class="kpi-sub">最近 40 步</span>
+          </div>
+          <div id="dt-inspector" class="inspector-bar">移动鼠标到柱条查看该轮详情</div>
+          <div id="dt-chart-container">
+            <div class="empty-box">加载中...</div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <span class="card-title">逐轮明细表（最新在顶部）</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Step</th>
+                  <th>时间</th>
+                  <th>类型</th>
+                  <th>命中率</th>
+                  <th>Cache Read</th>
+                  <th>Uncached</th>
+                  <th>Output</th>
+                </tr>
+              </thead>
+              <tbody id="dt-steps-body">
+                <tr>
+                  <td colspan="7" class="empty-box">加载中...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </div>
+    <!-- APP_SCRIPT -->
+  </body>
+</html>

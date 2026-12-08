@@ -1,0 +1,44 @@
+{
+  "name": "agy-cache-monitor",
+  "version": "1.0.0",
+  "description": "Real-time prompt cache hit rate monitor MCP App plugin for Antigravity",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": {
+    "name": "WEAKBOYLeo",
+    "url": "https://github.com/WEAKBOYLeo"
+  },
+  "homepage": "https://github.com/WEAKBOYLeo/agy-cache-monitor#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WEAKBOYLeo/agy-cache-monitor.git"
+  },
+  "bugs": {
+    "url": "https://github.com/WEAKBOYLeo/agy-cache-monitor/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "mcp",
+    "mcp-app",
+    "prompt-cache",
+    "llm",
+    "observability",
+    "plugin"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:bundle": "node scripts/build.mjs --bundle-only",
+    "test": "node scripts/test-mcp.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
