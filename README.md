@@ -11,6 +11,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![MCP App](https://img.shields.io/badge/MCP-App%20UI-38BDF8)](src/server.ts)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-64748B)](#quick-start)
+[![M8ven Score](https://m8ven.ai/badge/mcp/weakboyleo-agy-cache-monitor-8cuk82?v=e363a5a839d895c05fed0e95032763a0)](https://m8ven.ai/mcp/weakboyleo-agy-cache-monitor-8cuk82?s=readme)
 
 **English** · [简体中文](README.zh-CN.md)
 
