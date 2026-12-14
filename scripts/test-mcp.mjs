@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import esbuild from 'esbuild';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -182,7 +183,7 @@ async function testProtocolAndRealData() {
         scriptMatch && scriptMatch[1],
         'HTML resource must have non-empty <script> body',
       );
-      new Function(scriptMatch[1]);
+      await esbuild.transform(scriptMatch[1], { loader: 'js' });
       assert.ok(
         Buffer.byteLength(content.text, 'utf8') < 10 * 1024 * 1024,
         'HTML resource must be under 10 MiB',

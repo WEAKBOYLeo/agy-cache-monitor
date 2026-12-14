@@ -109,7 +109,7 @@ async function build() {
     '<\\/script>',
   );
   // Validate compiled JS syntax before embedding into HTML
-  new Function(appJs);
+  await esbuild.transform(appJs, { loader: 'js' });
 
   const htmlTemplate = fs.readFileSync(
     path.join(projectRoot, 'src', 'app.html'),
