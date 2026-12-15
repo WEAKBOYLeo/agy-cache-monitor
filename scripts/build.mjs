@@ -20,9 +20,17 @@ function parseBuildArgs(argv) {
     if (arg === '--bundle-only') {
       bundleOnly = true;
     } else if (arg.startsWith('--plugin-dir=')) {
-      customPluginDir = arg.slice('--plugin-dir='.length).trim();
-    } else if (arg === '--plugin-dir' && i + 1 < argv.length) {
-      customPluginDir = argv[i + 1].trim();
+      const value = arg.slice('--plugin-dir='.length).trim();
+      if (!value) {
+        throw new Error('--plugin-dir requires a non-empty directory path');
+      }
+      customPluginDir = value;
+    } else if (arg === '--plugin-dir') {
+      const next = argv[i + 1]?.trim();
+      if (!next || next.startsWith('-')) {
+        throw new Error('--plugin-dir requires a directory path argument');
+      }
+      customPluginDir = next;
       i += 1;
     }
   }
@@ -30,6 +38,27 @@ function parseBuildArgs(argv) {
     ? path.resolve(customPluginDir)
     : path.join(os.homedir(), '.gemini', 'config', 'plugins', 'cache-monitor');
   return { bundleOnly, pluginDir };
+}
+
+function escapeInlineScript(jsCode) {
+  return jsCode
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--');
+}
+
+function writeManagedJsonFile(filePath, content) {
+  if (fs.existsSync(filePath)) {
+    try {
+      const existing = fs.readFileSync(filePath, 'utf8');
+      if (existing !== content) {
+        const backupPath = `${filePath}.bak`;
+        fs.writeFileSync(backupPath, existing, 'utf8');
+      }
+    } catch {
+      // ignore backup read failure
+    }
+  }
+  fs.writeFileSync(filePath, content, 'utf8');
 }
 
 function buildUnixWrapperScript() {
@@ -93,6 +122,10 @@ async function build() {
   const { bundleOnly, pluginDir } = parseBuildArgs(process.argv.slice(2));
   fs.mkdirSync(distDir, { recursive: true });
 
+  const define = {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+  };
+
   // 1. Bundle browser app into single inline <script> inside dist/app.html
   const appBuild = await esbuild.build({
     entryPoints: [path.join(projectRoot, 'src', 'app.ts')],
@@ -102,12 +135,10 @@ async function build() {
     platform: 'browser',
     format: 'iife',
     target: ['es2022'],
+    define,
   });
 
-  const appJs = appBuild.outputFiles[0].text.replace(
-    /<\/script>/gi,
-    '<\\/script>',
-  );
+  const appJs = escapeInlineScript(appBuild.outputFiles[0].text);
   // Validate compiled JS syntax before embedding into HTML
   await esbuild.transform(appJs, { loader: 'js' });
 
@@ -120,7 +151,7 @@ async function build() {
   }
   const bundledHtml = htmlTemplate.replace(
     '<!-- APP_SCRIPT -->',
-    () => `<script>${appJs}</script>`,
+    () => `<script id="app-script">${appJs}</script>`,
   );
   if (bundledHtml.includes('<!-- APP_SCRIPT -->')) {
     throw new Error('dist/app.html still contains <!-- APP_SCRIPT --> placeholder');
@@ -134,7 +165,8 @@ async function build() {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: ['node18'],
+    target: ['node20'],
+    define,
     banner: {
       js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
     },
@@ -190,10 +222,9 @@ async function build() {
       'Compare cache hit rates across recent conversations',
     ],
   };
-  fs.writeFileSync(
+  writeManagedJsonFile(
     path.join(pluginDir, 'plugin.json'),
     JSON.stringify(pluginJson, null, 2) + '\n',
-    'utf8',
   );
 
   const isWindows = process.platform === 'win32';
@@ -220,18 +251,20 @@ async function build() {
           },
         },
       };
-  fs.writeFileSync(
+  writeManagedJsonFile(
     path.join(pluginDir, 'mcp_config.json'),
     JSON.stringify(mcpConfig, null, 2) + '\n',
-    'utf8',
   );
 
+  const pluginBinDir = path.join(pluginDir, 'bin');
+  const wrapperPath = path.join(pluginBinDir, 'cache-monitor-server');
   if (!isWindows) {
-    const pluginBinDir = path.join(pluginDir, 'bin');
     fs.mkdirSync(pluginBinDir, { recursive: true });
-    const wrapperPath = path.join(pluginBinDir, 'cache-monitor-server');
     fs.writeFileSync(wrapperPath, buildUnixWrapperScript(), 'utf8');
     fs.chmodSync(wrapperPath, 0o755);
+  } else if (fs.existsSync(wrapperPath)) {
+    // Clean up stale Unix wrapper if rebuilding on Windows
+    fs.rmSync(wrapperPath, { force: true });
   }
 
   console.log(

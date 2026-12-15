@@ -18,6 +18,11 @@ import {
   type CacheStatsResult,
 } from './transcript.js';
 
+const SERVER_VERSION =
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '1.0.0';
+const MAX_STEPS_MIN = 1;
+const MAX_STEPS_MAX = 200;
+
 function parseDataDirArg(argv: string[]): string | undefined {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -60,13 +65,18 @@ function formatSummaryText(stats: CacheStatsResult): string {
       ? `, incl. ${globalSummary.deletedConversations} deleted`
       : '';
   const lines = [
-    `Today (${todaySummary.date}): ${formatPercent(todaySummary.hitRate)} (${todaySummary.totalCacheRead.toLocaleString()} / ${todaySummary.totalInput.toLocaleString()} input, ${todaySummary.totalTokens.toLocaleString()} total tokens, ${todaySummary.conversationCount} conversations)`,
+    `Today (${todaySummary.date}, ${stats.timezone}): ${formatPercent(todaySummary.hitRate)} (${todaySummary.totalCacheRead.toLocaleString()} / ${todaySummary.totalInput.toLocaleString()} input, ${todaySummary.totalTokens.toLocaleString()} total tokens, ${todaySummary.conversationCount} conversations)`,
     `All Conversations (${globalSummary.totalConversations}${deletedNote}): ${formatPercent(globalSummary.overallHitRate)} (${globalSummary.totalTokens.toLocaleString()} total tokens: ${globalSummary.totalCacheRead.toLocaleString()} cache / ${globalSummary.totalInput.toLocaleString()} input / ${globalSummary.totalOutput.toLocaleString()} output)`,
     `Active Conversation: ${stats.selectedTitle} (${stats.selectedId})`,
     `Model: ${summary.model}`,
     `Conversation Cache Hit Rate: ${formatPercent(summary.overallHitRate)} (${summary.totalCacheRead.toLocaleString()} / ${summary.totalInput.toLocaleString()} input tokens)`,
     `Uncached Input: ${summary.totalUncachedInput.toLocaleString()} | Output: ${summary.totalOutput.toLocaleString()} | Total: ${summary.totalTokens.toLocaleString()} | Steps: ${summary.stepCount}`,
   ];
+  if (stats.requestedNotFound) {
+    lines.push(
+      'Note: Requested conversation_id was not found; showing latest active conversation instead.',
+    );
+  }
   if (stats.modelUsage.length > 0) {
     const topModels = stats.modelUsage
       .slice(0, 4)
@@ -88,7 +98,7 @@ function formatSummaryText(stats: CacheStatsResult): string {
 const server = new Server(
   {
     name: 'cache-monitor',
-    version: '1.0.0',
+    version: SERVER_VERSION,
   },
   {
     capabilities: {
@@ -175,7 +185,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           max_steps: {
             type: 'number',
-            description: 'Maximum recent steps to return (default 40, max 200).',
+            minimum: MAX_STEPS_MIN,
+            maximum: MAX_STEPS_MAX,
+            description: 'Maximum recent steps to return (default 40, range 1–200).',
           },
         },
       },
@@ -212,7 +224,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           max_steps: {
             type: 'number',
-            description: 'Maximum recent steps to return (default 40, max 200).',
+            minimum: MAX_STEPS_MIN,
+            maximum: MAX_STEPS_MAX,
+            description: 'Maximum recent steps to return (default 40, range 1–200).',
           },
         },
       },
@@ -231,32 +245,83 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: rawArgs } = request.params;
+function parseToolArgs(rawArgs: unknown): {
+  conversationId?: string;
+  maxSteps?: number;
+  error?: string;
+} {
   const args =
     rawArgs && typeof rawArgs === 'object'
       ? (rawArgs as Record<string, unknown>)
       : {};
-  const conversationId =
-    typeof args.conversation_id === 'string' ? args.conversation_id : undefined;
-  const maxSteps =
-    typeof args.max_steps === 'number' ? args.max_steps : undefined;
 
-  if (name === 'open_cache_monitor') {
-    const stats = getConversationStats(conversationId, maxSteps);
+  let conversationId: string | undefined;
+  if (args.conversation_id !== undefined) {
+    if (typeof args.conversation_id !== 'string') {
+      return { error: 'Invalid conversation_id: expected a string.' };
+    }
+    conversationId = args.conversation_id;
+  }
+
+  let maxSteps: number | undefined;
+  if (args.max_steps !== undefined) {
+    if (
+      typeof args.max_steps !== 'number' ||
+      !Number.isFinite(args.max_steps) ||
+      args.max_steps < MAX_STEPS_MIN ||
+      args.max_steps > MAX_STEPS_MAX
+    ) {
+      return {
+        error: `Invalid max_steps: expected a number between ${MAX_STEPS_MIN} and ${MAX_STEPS_MAX}.`,
+      };
+    }
+    maxSteps = Math.floor(args.max_steps);
+  }
+
+  return { conversationId, maxSteps };
+}
+
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: rawArgs } = request.params;
+  if (name !== 'open_cache_monitor' && name !== 'get_cache_stats') {
     return {
+      isError: true,
       content: [
         {
           type: 'text',
-          text: formatSummaryText(stats),
+          text: `Unknown tool: ${name}`,
         },
       ],
-      structuredContent: stats as unknown as Record<string, unknown>,
     };
   }
 
-  if (name === 'get_cache_stats') {
-    const stats = getConversationStats(conversationId, maxSteps);
+  const parsed = parseToolArgs(rawArgs);
+  if (parsed.error) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: parsed.error,
+        },
+      ],
+    };
+  }
+
+  try {
+    const stats = getConversationStats(parsed.conversationId, parsed.maxSteps);
+    if (name === 'open_cache_monitor') {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: formatSummaryText(stats),
+          },
+        ],
+        structuredContent: stats as unknown as Record<string, unknown>,
+      };
+    }
+
     return {
       content: [
         {
@@ -265,22 +330,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             selectedId: stats.selectedId,
             overallHitRate: stats.summary.overallHitRate,
             stepCount: stats.summary.stepCount,
+            requestedNotFound: stats.requestedNotFound,
           }),
         },
       ],
       structuredContent: stats as unknown as Record<string, unknown>,
     };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: `Failed to compute cache stats: ${message}`,
+        },
+      ],
+    };
   }
-
-  return {
-    isError: true,
-    content: [
-      {
-        type: 'text',
-        text: `Unknown tool: ${name}`,
-      },
-    ],
-  };
 });
 
 async function main(): Promise<void> {

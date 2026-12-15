@@ -6,10 +6,18 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -29,8 +37,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Typecheck
+        run: npm run typecheck
+
       - name: Build plugin bundle
+        env:
+          AGY_PLUGIN_DIR: ${{ github.workspace }}/.plugin
         run: npm run build
 
       - name: Run MCP E2E tests
+        env:
+          AGY_PLUGIN_DIR: ${{ github.workspace }}/.plugin
         run: npm test

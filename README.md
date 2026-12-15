@@ -4,11 +4,11 @@
 
 # Cache Hit Monitor for Antigravity
 
-**Real-time prompt cache hit rate dashboard, multi-day trend tracker, and per-step token breakdown MCP App plugin for Antigravity.**
+**Real-time token usage dashboard, prompt cache hit rate tracker, and per-step breakdown MCP App plugin for Antigravity.**
 
 [![CI](https://github.com/WEAKBOYLeo/agy-cache-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/WEAKBOYLeo/agy-cache-monitor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18.0-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![MCP App](https://img.shields.io/badge/MCP-App%20UI-38BDF8)](src/server.ts)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-64748B)](#quick-start)
 [![M8ven Score](https://m8ven.ai/badge/mcp/weakboyleo-agy-cache-monitor-8cuk82?v=e363a5a839d895c05fed0e95032763a0)](https://m8ven.ai/mcp/weakboyleo-agy-cache-monitor-8cuk82?s=readme)
@@ -24,13 +24,13 @@
 </p>
 
 <details>
-<summary><b>More Screenshots: 30/90-Day Trends &amp; Per-Step Breakdown</b></summary>
+<summary><b>More Screenshots: Multi-Range Trends &amp; Per-Step Breakdown</b></summary>
 <br />
 <table>
   <tr>
     <td width="50%" align="center">
-      <b>Daily Trends (30 / 90 Days)</b><br /><br />
-      <img src="docs/screenshots/trends.png" alt="Daily Trends View" width="100%" />
+      <b>Multi-Range Token &amp; Hit-Rate Trends</b><br /><br />
+      <img src="docs/screenshots/trends.png" alt="Trends View" width="100%" />
     </td>
     <td width="50%" align="center">
       <b>Per-Step Breakdown &amp; Checkpoint Detection</b><br /><br />
@@ -46,19 +46,18 @@
 
 Prompt caching is one of the highest-leverage cost and latency optimizations in long agentic coding sessions. A single unstable prefix, unexpected checkpoint compaction, or cold cache restart can silently drop hit rates from 95% to 0%.
 
-**Cache Hit Monitor** runs as a lightweight local [MCP App](https://modelcontextprotocol.io/) inside Antigravity, turning local conversation transcripts into an interactive observability panel without sending any telemetry outside your machine.
+**Cache Hit Monitor** runs as a lightweight local [MCP App](https://modelcontextprotocol.io/) inside Antigravity, turning local conversation transcripts into an interactive token usage and cache observability panel without sending any telemetry outside your machine.
 
 ### Key Features
 
-- **4 Interactive Views**:
-  - **Overview** — Today's weighted cache hit rate gauge, 30-day delta comparison, active thread progress, global cumulative stats, and a 14-day mini trend chart.
-  - **Daily Trends** — 30-day and 90-day weighted daily hit-rate bar + trend line charts with interactive hover/click day inspection and reverse-chronological breakdown table.
-  - **All Conversations** — Search by title, model, or conversation ID; filter by active/deleted status; sort by recency, hit rate, or total input volume.
-  - **Step Detail** — Auto-follows the active conversation (or pins any historical thread), highlights cold starts (`COLD`) and context checkpoints (`CP`), and plots up to 200 recent steps.
-- **Silent Live Polling**: Refreshes automatically every 10 seconds while the panel is visible (`document.hidden` aware) without triggering model turns.
-- **Deletion-Resilient Persistence**: Persists daily token buckets and conversation summaries to `history.json` (retaining deleted threads for 14 days so multi-day analytics stay accurate).
+- **3 Interactive Views**:
+  - **Overview** — Token usage and cache hit rate dashboard with a 5-range switcher (`24h`, `Today`, `7d`, `30d`, `15w`), hero total consumption KPI (compared against the prior 7-day completed daily average or period average), stacked bar trend chart (toggleable between **Composition** and **By Model**, with an optional **Cache Hit Rate** line overlay), clickable per-model consumption breakdown filter, and top active conversations in the selected window.
+  - **All Conversations** — Search by title, model, or conversation ID; filter by active/deleted status; sort by total tokens, recency, or cache hit rate.
+  - **Step Detail** — Auto-follows the active conversation (or pins any historical/deleted thread), highlights cold starts (`COLD`) and context checkpoints (`CP`), and plots up to 200 recent steps with a reverse-chronological breakdown table.
+- **Silent Live Polling**: Refreshes automatically every 10 seconds while the panel is visible (`document.hidden` aware, with exponential backoff on errors) without triggering model turns.
+- **Deletion-Resilient Persistence**: Persists conversation summaries, per-model totals, and daily/hourly token buckets to `history.json` with atomic cross-process writes. Deleted conversations with token usage keep their aggregate summaries permanently for long-term analytics, while their per-step `recentSteps` are pruned after 14 days (and hourly buckets after 48 hours; daily buckets after 120 days).
 - **100% Local & Privacy-First**: Reads transcripts directly from your local Antigravity brain directory (`~/.gemini/antigravity/brain`). Zero external network calls.
-- **Zero Runtime Dependencies**: Compiled with `esbuild` into two standalone artifacts (`dist/app.html` and `dist/server.mjs`) — copy the built plugin folder to any machine with Node.js `>=18` and it works immediately.
+- **Zero Runtime Dependencies**: Compiled with `esbuild` into two standalone artifacts (`dist/app.html` and `dist/server.mjs`) — copy the built plugin folder to any machine with Node.js `>=20` and it works immediately.
 - **Cross-Platform & Remote SSH Ready**: Works natively on Linux, macOS, and Windows, including Antigravity Remote SSH hosts (install onto the remote host where the MCP server executes).
 
 ---
@@ -67,7 +66,7 @@ Prompt caching is one of the highest-leverage cost and latency optimizations in 
 
 ### Prerequisites
 
-- **Node.js `>=18.0.0`** (v20 or v22+ recommended)
+- **Node.js `>=20.0.0`** (v20 or v22+ recommended)
 - **Antigravity** IDE / CLI
 
 ### Install from Source
@@ -115,7 +114,7 @@ Once enabled, open the dashboard from any Antigravity entrypoint:
 
 | MCP Primitive | Name / URI | Visibility | Description |
 | :--- | :--- | :--- | :--- |
-| Tool | `open_cache_monitor` | Model + UI (`aux_pane`, `global`) | Opens the interactive dashboard and returns a concise text summary plus `structuredContent`. Supports optional `conversation_id` and `max_steps` (default `40`, max `200`). |
+| Tool | `open_cache_monitor` | Model + UI (`aux_pane`, `global`) | Opens the interactive dashboard and returns a concise text summary plus `structuredContent`. Supports optional `conversation_id` and `max_steps` (default `40`, range `1–200`). |
 | Tool | `get_cache_stats` | App-only (`["app"]`) | Polled silently by the UI every 10s to refresh metrics without consuming agent context. |
 | Resource | `ui://cache-monitor/app.html` | UI (`text/html;profile=mcp-app`) | Self-contained single-file HTML/CSS/TS dashboard rendered in the host sandbox. |
 
@@ -134,7 +133,7 @@ flowchart LR
 
 ### Hit Rate Formula
 
-All conversation, daily, and multi-day rates are **token-weighted**:
+All conversation, hourly, daily, and weekly rates are **token-weighted**:
 
 $$\text{Cache Hit Rate} = \frac{\text{cache\_read\_tokens}}{\text{cache\_read\_tokens} + \text{input\_tokens}_{\text{uncached}}}$$
 
@@ -149,8 +148,10 @@ $$\text{Cache Hit Rate} = \frac{\text{cache\_read\_tokens}}{\text{cache\_read\_t
 | Option / Env Var | Default | Description |
 | :--- | :--- | :--- |
 | `AGY_BRAIN_DIR` | `~/.gemini/antigravity/brain` | Override the directory scanned for Antigravity conversation transcripts. |
+| `AGY_TIMEZONE` | `Asia/Shanghai` | IANA timezone used for hourly, daily, and weekly bucket boundaries (falls back to UTC+8 if invalid). |
 | `CACHE_MONITOR_DATA_DIR` | `~/.gemini/antigravity/plugin_data/cache-monitor` | Override where `history.json` is stored (also configurable via `--data-dir=<path>`). |
 | `CACHE_MONITOR_NODE_BIN` | Auto-detected | Explicit path to the `node` binary used by the Linux/macOS launcher wrapper. |
+| `CACHE_MONITOR_HTML` | `dist/app.html` | Optional local path override for the HTML UI resource served by `ui://cache-monitor/app.html` (trusted local environment only). |
 | `AGY_PLUGIN_DIR` | `~/.gemini/config/plugins/cache-monitor` | Override the target plugin installation directory during `npm run build` / `npm test`. |
 | `--bundle-only` | `false` | Build `dist/app.html` and `dist/server.mjs` only without deploying to `AGY_PLUGIN_DIR`. |
 | `--plugin-dir=<path>` | — | CLI flag equivalent to `AGY_PLUGIN_DIR` for `scripts/build.mjs`. |
@@ -160,13 +161,16 @@ $$\text{Cache Hit Rate} = \frac{\text{cache\_read\_tokens}}{\text{cache\_read\_t
 ## Development & Testing
 
 ```bash
+# Run strict TypeScript typecheck
+npm run typecheck
+
 # Bundle and deploy to local Antigravity plugins directory
 npm run build
 
 # Bundle to ./dist only (without touching ~/.gemini/config/plugins)
 npm run build:bundle
 
-# Run MCP protocol, real/synthetic transcript, and deletion-survival E2E tests
+# Build bundle and run MCP protocol, migration, timezone, recovery, and concurrency E2E tests
 npm test
 ```
 

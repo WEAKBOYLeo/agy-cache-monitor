@@ -27,18 +27,21 @@
     "plugin"
   ],
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "build:bundle": "node scripts/build.mjs --bundle-only",
-    "test": "node scripts/test-mcp.mjs"
+    "test": "npm run build:bundle && node scripts/test-mcp.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
   }
 }
