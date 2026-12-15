@@ -60,13 +60,23 @@ function formatSummaryText(stats: CacheStatsResult): string {
       ? `, incl. ${globalSummary.deletedConversations} deleted`
       : '';
   const lines = [
-    `Today (${todaySummary.date}): ${formatPercent(todaySummary.hitRate)} (${todaySummary.totalCacheRead.toLocaleString()} / ${todaySummary.totalInput.toLocaleString()} input tokens, ${todaySummary.conversationCount} conversations)`,
-    `All Conversations (${globalSummary.totalConversations}${deletedNote}): ${formatPercent(globalSummary.overallHitRate)} (${globalSummary.totalCacheRead.toLocaleString()} / ${globalSummary.totalInput.toLocaleString()} input tokens)`,
+    `Today (${todaySummary.date}): ${formatPercent(todaySummary.hitRate)} (${todaySummary.totalCacheRead.toLocaleString()} / ${todaySummary.totalInput.toLocaleString()} input, ${todaySummary.totalTokens.toLocaleString()} total tokens, ${todaySummary.conversationCount} conversations)`,
+    `All Conversations (${globalSummary.totalConversations}${deletedNote}): ${formatPercent(globalSummary.overallHitRate)} (${globalSummary.totalTokens.toLocaleString()} total tokens: ${globalSummary.totalCacheRead.toLocaleString()} cache / ${globalSummary.totalInput.toLocaleString()} input / ${globalSummary.totalOutput.toLocaleString()} output)`,
     `Active Conversation: ${stats.selectedTitle} (${stats.selectedId})`,
     `Model: ${summary.model}`,
     `Conversation Cache Hit Rate: ${formatPercent(summary.overallHitRate)} (${summary.totalCacheRead.toLocaleString()} / ${summary.totalInput.toLocaleString()} input tokens)`,
-    `Uncached Input: ${summary.totalUncachedInput.toLocaleString()} | Output: ${summary.totalOutput.toLocaleString()} | Steps: ${summary.stepCount}`,
+    `Uncached Input: ${summary.totalUncachedInput.toLocaleString()} | Output: ${summary.totalOutput.toLocaleString()} | Total: ${summary.totalTokens.toLocaleString()} | Steps: ${summary.stepCount}`,
   ];
+  if (stats.modelUsage.length > 0) {
+    const topModels = stats.modelUsage
+      .slice(0, 4)
+      .map(
+        (m) =>
+          `${m.model}: ${m.totalTokens.toLocaleString()} (${formatPercent(m.hitRate)} hit)`,
+      )
+      .join(' | ');
+    lines.push(`Top Models: ${topModels}`);
+  }
   if (latestStep) {
     lines.push(
       `Latest Step #${latestStep.stepIndex} (${latestStep.type}): ${formatPercent(latestStep.hitRate)} (${latestStep.cacheRead.toLocaleString()} cached / ${latestStep.totalInput.toLocaleString()} total input)`,

@@ -253,9 +253,48 @@ async function testProtocolAndRealData() {
           'last90dHitRate' in sc.periodSummary,
         'periodSummary must include 7d/30d/90d hit rates',
       );
+      assert.equal(
+        sc.globalSummary.totalTokens,
+        sc.globalSummary.totalInput + sc.globalSummary.totalOutput,
+        'globalSummary.totalTokens must equal totalInput + totalOutput',
+      );
+      assert.ok(
+        Array.isArray(sc.modelUsage) && sc.modelUsage.length > 0,
+        'modelUsage must be a non-empty array',
+      );
+      const modelTokensSum = sc.modelUsage.reduce(
+        (acc, m) => acc + m.totalTokens,
+        0,
+      );
+      const modelStepsSum = sc.modelUsage.reduce(
+        (acc, m) => acc + m.stepCount,
+        0,
+      );
+      assert.equal(
+        modelTokensSum,
+        sc.globalSummary.totalTokens,
+        'sum of modelUsage[].totalTokens must equal globalSummary.totalTokens',
+      );
+      assert.equal(
+        modelStepsSum,
+        sc.globalSummary.totalSteps,
+        'sum of modelUsage[].stepCount must equal globalSummary.totalSteps',
+      );
+      for (const day of sc.dailyTrends) {
+        assert.equal(
+          day.totalTokens,
+          day.totalInput + day.totalOutput,
+          `dailyTrends[${day.date}].totalTokens must equal totalInput + totalOutput`,
+        );
+        assert.ok(
+          day.models && typeof day.models === 'object',
+          `dailyTrends[${day.date}].models must be an object`,
+        );
+      }
       for (const conv of sc.conversations) {
         assert.equal(typeof conv.overallHitRate, 'number');
         assert.equal(typeof conv.stepCount, 'number');
+        assert.equal(typeof conv.totalTokens, 'number');
         assert.equal(typeof conv.localDate, 'string');
         assert.equal(typeof conv.deleted, 'boolean');
       }
@@ -291,14 +330,14 @@ async function testPersistenceAcrossDeletion() {
 
   try {
     writeFakeTranscript(tmpBrain, 'conv-keep', '保留的测试对话', [
-      { uncached: 1000, cacheRead: 0, output: 100 },
-      { uncached: 0, cacheRead: 3000, output: 150 },
+      { uncached: 1000, cacheRead: 0, output: 100, model: 'gemini-4-neon-high' },
+      { uncached: 0, cacheRead: 3000, output: 150, model: 'gemini-4-neon-high' },
     ]);
-    // Make conv-del slightly newer initially
+    // Make conv-del slightly newer initially, with two distinct models
     await new Promise((r) => setTimeout(r, 20));
     writeFakeTranscript(tmpBrain, 'conv-del', '即将删除的测试对话', [
-      { uncached: 2000, cacheRead: 0, output: 100 },
-      { uncached: 0, cacheRead: 6000, output: 200 },
+      { uncached: 2000, cacheRead: 0, output: 100, model: 'gemini-4-hydrogen-medium' },
+      { uncached: 0, cacheRead: 6000, output: 200, model: 'gemini-4-neon-high' },
     ]);
 
     const env = { AGY_BRAIN_DIR: tmpBrain };
@@ -315,6 +354,24 @@ async function testPersistenceAcrossDeletion() {
       assert.equal(sc1.globalSummary.deletedConversations, 0);
       assert.equal(sc1.todaySummary.totalInput, 12000);
       assert.equal(sc1.todaySummary.totalCacheRead, 9000);
+      assert.equal(sc1.todaySummary.totalTokens, 12550);
+      assert.equal(sc1.modelUsage.length, 2);
+      const neon1 = sc1.modelUsage.find((m) => m.model === 'gemini-4-neon-high');
+      const hydro1 = sc1.modelUsage.find(
+        (m) => m.model === 'gemini-4-hydrogen-medium',
+      );
+      assert.ok(neon1 && hydro1, 'both models must be tracked in modelUsage');
+      assert.equal(neon1.totalTokens, 10450);
+      assert.equal(neon1.stepCount, 3);
+      assert.equal(hydro1.totalTokens, 2100);
+      assert.equal(hydro1.stepCount, 1);
+      assert.equal(
+        Object.values(sc1.todaySummary.models).reduce(
+          (a, m) => a + m.totalTokens,
+          0,
+        ),
+        sc1.todaySummary.totalTokens,
+      );
 
       const historyPath = path.join(tmpData, 'history.json');
       assert.ok(fs.existsSync(historyPath), 'history.json must be created');
@@ -356,8 +413,20 @@ async function testPersistenceAcrossDeletion() {
       assert.equal(delItem.totalInput, 8000);
       assert.equal(sc3.todaySummary.totalInput, 12000);
       assert.equal(sc3.todaySummary.totalCacheRead, 9000);
+      assert.equal(sc3.todaySummary.totalTokens, 12550);
       assert.equal(sc3.globalSummary.deletedConversations, 1);
       assert.equal(sc3.selectedId, 'conv-keep');
+      assert.equal(sc3.modelUsage.length, 2);
+      const neon3 = sc3.modelUsage.find((m) => m.model === 'gemini-4-neon-high');
+      const hydro3 = sc3.modelUsage.find(
+        (m) => m.model === 'gemini-4-hydrogen-medium',
+      );
+      assert.ok(
+        neon3 && hydro3,
+        'per-model stats from deleted conversations must survive server restart',
+      );
+      assert.equal(neon3.totalTokens, 10450);
+      assert.equal(hydro3.totalTokens, 2100);
 
       // Verify drilling down into deleted conversation returns persisted steps
       const resDel = await client.callTool({

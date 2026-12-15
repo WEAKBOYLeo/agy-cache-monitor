@@ -16,13 +16,40 @@ export interface StepMetric {
   isColdStart: boolean;
 }
 
-export interface DailyBucket {
+export interface ModelUsageBucket {
+  totalTokens: number;
   totalInput: number;
   totalCacheRead: number;
   totalUncachedInput: number;
   totalOutput: number;
   stepCount: number;
   coldCacheCount: number;
+}
+
+export interface ModelUsageSummary {
+  model: string;
+  totalTokens: number;
+  totalInput: number;
+  totalCacheRead: number;
+  totalUncachedInput: number;
+  totalOutput: number;
+  hitRate: number;
+  shareOfTotalTokens: number;
+  stepCount: number;
+  coldCacheCount: number;
+  conversationCount: number;
+  lastUsedAt: string;
+}
+
+export interface DailyBucket {
+  totalTokens?: number;
+  totalInput: number;
+  totalCacheRead: number;
+  totalUncachedInput: number;
+  totalOutput: number;
+  stepCount: number;
+  coldCacheCount: number;
+  byModel?: Record<string, ModelUsageBucket>;
 }
 
 export interface PersistedConversation {
@@ -38,6 +65,7 @@ export interface PersistedConversation {
   stepCount: number;
   checkpointCount: number;
   coldCacheCount: number;
+  totalTokens?: number;
   totalInput: number;
   totalCacheRead: number;
   totalUncachedInput: number;
@@ -45,6 +73,7 @@ export interface PersistedConversation {
   overallHitRate: number;
   latestHitRate: number | null;
   daily: Record<string, DailyBucket>;
+  byModel?: Record<string, ModelUsageBucket>;
   recentSteps: StepMetric[];
 }
 
@@ -68,6 +97,7 @@ export interface ConversationSummaryItem {
   coldCacheCount: number;
   overallHitRate: number;
   latestHitRate: number | null;
+  totalTokens: number;
   totalInput: number;
   totalCacheRead: number;
   totalUncachedInput: number;
@@ -75,6 +105,7 @@ export interface ConversationSummaryItem {
 }
 
 export interface ConversationSummaryDetail {
+  totalTokens: number;
   totalInput: number;
   totalCacheRead: number;
   totalUncachedInput: number;
@@ -91,6 +122,7 @@ export interface ConversationSummaryDetail {
 
 export interface DailyTrendPoint {
   date: string;
+  totalTokens: number;
   totalInput: number;
   totalCacheRead: number;
   totalUncachedInput: number;
@@ -99,6 +131,7 @@ export interface DailyTrendPoint {
   stepCount: number;
   coldCacheCount: number;
   conversationCount: number;
+  models: Record<string, ModelUsageBucket>;
 }
 
 export interface PeriodSummary {
@@ -111,6 +144,7 @@ export interface GlobalSummary {
   totalConversations: number;
   activeConversations: number;
   deletedConversations: number;
+  totalTokens: number;
   totalInput: number;
   totalCacheRead: number;
   totalUncachedInput: number;
@@ -133,6 +167,7 @@ export interface CacheStatsResult {
   todaySummary: DailyTrendPoint;
   periodSummary: PeriodSummary;
   dailyTrends: DailyTrendPoint[];
+  modelUsage: ModelUsageSummary[];
   autoFollow: boolean;
   selectedId: string | null;
   selectedTitle: string;
@@ -154,12 +189,14 @@ interface ParsedTranscript {
   model: string;
   steps: StepMetric[];
   daily: Record<string, DailyBucket>;
+  byModel: Record<string, ModelUsageBucket>;
   checkpointCount: number;
   coldCacheCount: number;
   totalUncachedInput: number;
   totalCacheRead: number;
   totalInput: number;
   totalOutput: number;
+  totalTokens: number;
   overallHitRate: number;
   latestHitRate: number | null;
 }
@@ -246,6 +283,66 @@ function extractTitle(rawContent: unknown, fallbackId: string): string {
   return firstLine.length > 64 ? `${firstLine.slice(0, 61)}...` : firstLine;
 }
 
+function createEmptyModelBucket(): ModelUsageBucket {
+  return {
+    totalTokens: 0,
+    totalInput: 0,
+    totalCacheRead: 0,
+    totalUncachedInput: 0,
+    totalOutput: 0,
+    stepCount: 0,
+    coldCacheCount: 0,
+  };
+}
+
+function addModelUsageStep(
+  map: Record<string, ModelUsageBucket>,
+  model: string,
+  totalInput: number,
+  cacheRead: number,
+  uncachedInput: number,
+  outputTokens: number,
+  isColdStart: boolean,
+): void {
+  const key = model || 'unknown';
+  let bucket = map[key];
+  if (!bucket) {
+    bucket = createEmptyModelBucket();
+    map[key] = bucket;
+  }
+  bucket.totalInput += totalInput;
+  bucket.totalCacheRead += cacheRead;
+  bucket.totalUncachedInput += uncachedInput;
+  bucket.totalOutput += outputTokens;
+  bucket.totalTokens += totalInput + outputTokens;
+  bucket.stepCount += 1;
+  if (isColdStart) {
+    bucket.coldCacheCount += 1;
+  }
+}
+
+function mergeModelBucket(
+  targetMap: Record<string, ModelUsageBucket>,
+  model: string,
+  src: Partial<ModelUsageBucket>,
+): void {
+  const key = model || 'unknown';
+  let target = targetMap[key];
+  if (!target) {
+    target = createEmptyModelBucket();
+    targetMap[key] = target;
+  }
+  const input = src.totalInput ?? 0;
+  const output = src.totalOutput ?? 0;
+  target.totalInput += input;
+  target.totalCacheRead += src.totalCacheRead ?? 0;
+  target.totalUncachedInput += src.totalUncachedInput ?? 0;
+  target.totalOutput += output;
+  target.totalTokens += src.totalTokens ?? input + output;
+  target.stepCount += src.stepCount ?? 0;
+  target.coldCacheCount += src.coldCacheCount ?? 0;
+}
+
 function parseTranscriptFile(
   id: string,
   filePath: string,
@@ -269,6 +366,7 @@ function parseTranscriptFile(
   let totalOutput = 0;
   const steps: StepMetric[] = [];
   const daily: Record<string, DailyBucket> = {};
+  const byModel: Record<string, ModelUsageBucket> = {};
 
   const fallbackDate = toLocalDateKey(mtimeMs);
   const lines = raw.split(/\r?\n/);
@@ -335,15 +433,19 @@ function parseTranscriptFile(
 
     const localDate = createdAt ? toLocalDateKey(createdAt) : fallbackDate;
 
+    const stepTotalTokens = totalInput + outputTokens;
+
     let bucket = daily[localDate];
     if (!bucket) {
       bucket = {
+        totalTokens: 0,
         totalInput: 0,
         totalCacheRead: 0,
         totalUncachedInput: 0,
         totalOutput: 0,
         stepCount: 0,
         coldCacheCount: 0,
+        byModel: {},
       };
       daily[localDate] = bucket;
     }
@@ -351,10 +453,32 @@ function parseTranscriptFile(
     bucket.totalCacheRead += cacheRead;
     bucket.totalUncachedInput += uncachedInput;
     bucket.totalOutput += outputTokens;
+    bucket.totalTokens = (bucket.totalTokens ?? 0) + stepTotalTokens;
     bucket.stepCount += 1;
     if (isColdStart) {
       bucket.coldCacheCount += 1;
     }
+    if (!bucket.byModel) {
+      bucket.byModel = {};
+    }
+    addModelUsageStep(
+      bucket.byModel,
+      model,
+      totalInput,
+      cacheRead,
+      uncachedInput,
+      outputTokens,
+      isColdStart,
+    );
+    addModelUsageStep(
+      byModel,
+      model,
+      totalInput,
+      cacheRead,
+      uncachedInput,
+      outputTokens,
+      isColdStart,
+    );
 
     steps.push({
       stepIndex:
@@ -373,6 +497,7 @@ function parseTranscriptFile(
   }
 
   const totalInput = totalUncachedInput + totalCacheRead;
+  const totalTokens = totalInput + totalOutput;
   const overallHitRate = totalInput > 0 ? totalCacheRead / totalInput : 0;
   const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
   const updatedAt = lastCreatedAt || new Date(mtimeMs).toISOString();
@@ -387,12 +512,14 @@ function parseTranscriptFile(
     model: lastModel || 'unknown',
     steps,
     daily,
+    byModel,
     checkpointCount,
     coldCacheCount,
     totalUncachedInput,
     totalCacheRead,
     totalInput,
     totalOutput,
+    totalTokens,
     overallHitRate,
     latestHitRate: latestStep ? latestStep.hitRate : null,
   };
@@ -496,6 +623,7 @@ function toPersistedConversation(
     stepCount: parsed.steps.length,
     checkpointCount: parsed.checkpointCount,
     coldCacheCount: parsed.coldCacheCount,
+    totalTokens: parsed.totalTokens,
     totalInput: parsed.totalInput,
     totalCacheRead: parsed.totalCacheRead,
     totalUncachedInput: parsed.totalUncachedInput,
@@ -503,6 +631,7 @@ function toPersistedConversation(
     overallHitRate: parsed.overallHitRate,
     latestHitRate: parsed.latestHitRate,
     daily: parsed.daily,
+    byModel: parsed.byModel,
     recentSteps: parsed.steps.slice(-PERSISTED_STEPS_CAP),
   };
 }
@@ -548,6 +677,7 @@ export function syncTranscripts(): PersistedStore {
       const needsReparse =
         !existing ||
         existing.deleted ||
+        !existing.byModel ||
         existing.mtimeMs !== stat.mtimeMs ||
         existing.size !== stat.size;
 
@@ -696,6 +826,7 @@ export function startBackgroundSync(): BackgroundSyncHandle {
 function toConversationSummaryItem(
   item: PersistedConversation,
 ): ConversationSummaryItem {
+  const totalTokens = item.totalTokens ?? item.totalInput + item.totalOutput;
   return {
     id: item.id,
     title: item.title,
@@ -710,6 +841,7 @@ function toConversationSummaryItem(
     coldCacheCount: item.coldCacheCount,
     overallHitRate: item.overallHitRate,
     latestHitRate: item.latestHitRate,
+    totalTokens,
     totalInput: item.totalInput,
     totalCacheRead: item.totalCacheRead,
     totalUncachedInput: item.totalUncachedInput,
@@ -742,6 +874,7 @@ function buildDailyTrends(
     bucketMap.set(key, {
       point: {
         date: key,
+        totalTokens: 0,
         totalInput: 0,
         totalCacheRead: 0,
         totalUncachedInput: 0,
@@ -750,6 +883,7 @@ function buildDailyTrends(
         stepCount: 0,
         coldCacheCount: 0,
         conversationCount: 0,
+        models: {},
       },
       convIds: new Set<string>(),
     });
@@ -764,10 +898,23 @@ function buildDailyTrends(
       target.point.totalCacheRead += dayBucket.totalCacheRead;
       target.point.totalUncachedInput += dayBucket.totalUncachedInput;
       target.point.totalOutput += dayBucket.totalOutput;
+      target.point.totalTokens +=
+        dayBucket.totalTokens ?? dayBucket.totalInput + dayBucket.totalOutput;
       target.point.stepCount += dayBucket.stepCount;
       target.point.coldCacheCount += dayBucket.coldCacheCount;
       if (dayBucket.stepCount > 0) {
         target.convIds.add(conv.id);
+      }
+      if (dayBucket.byModel && Object.keys(dayBucket.byModel).length > 0) {
+        for (const [modelName, mBucket] of Object.entries(dayBucket.byModel)) {
+          mergeModelBucket(target.point.models, modelName, mBucket);
+        }
+      } else if (dayBucket.stepCount > 0 || dayBucket.totalInput > 0) {
+        mergeModelBucket(
+          target.point.models,
+          conv.model || 'unknown',
+          dayBucket,
+        );
       }
     }
   }
@@ -782,6 +929,108 @@ function buildDailyTrends(
         : null;
     return point;
   });
+}
+
+function buildModelUsage(
+  conversations: PersistedConversation[],
+): ModelUsageSummary[] {
+  const agg = new Map<
+    string,
+    {
+      bucket: ModelUsageBucket;
+      convIds: Set<string>;
+      lastUsedMs: number;
+      lastUsedAt: string;
+    }
+  >();
+
+  let grandTotalTokens = 0;
+
+  for (const conv of conversations) {
+    const hasByModel =
+      conv.byModel && Object.keys(conv.byModel).length > 0;
+    const entries: Array<[string, Partial<ModelUsageBucket>]> = hasByModel
+      ? Object.entries(conv.byModel!)
+      : conv.stepCount > 0 || conv.totalInput > 0 || conv.totalOutput > 0
+        ? [
+            [
+              conv.model || 'unknown',
+              {
+                totalTokens:
+                  conv.totalTokens ?? conv.totalInput + conv.totalOutput,
+                totalInput: conv.totalInput,
+                totalCacheRead: conv.totalCacheRead,
+                totalUncachedInput: conv.totalUncachedInput,
+                totalOutput: conv.totalOutput,
+                stepCount: conv.stepCount,
+                coldCacheCount: conv.coldCacheCount,
+              },
+            ],
+          ]
+        : [];
+
+    for (const [rawModel, src] of entries) {
+      const model = rawModel || 'unknown';
+      const stepCount = src.stepCount ?? 0;
+      const input = src.totalInput ?? 0;
+      const output = src.totalOutput ?? 0;
+      const tokens = src.totalTokens ?? input + output;
+      if (stepCount === 0 && tokens === 0) continue;
+
+      let item = agg.get(model);
+      if (!item) {
+        item = {
+          bucket: createEmptyModelBucket(),
+          convIds: new Set<string>(),
+          lastUsedMs: -1,
+          lastUsedAt: '',
+        };
+        agg.set(model, item);
+      }
+      item.bucket.totalInput += input;
+      item.bucket.totalCacheRead += src.totalCacheRead ?? 0;
+      item.bucket.totalUncachedInput += src.totalUncachedInput ?? 0;
+      item.bucket.totalOutput += output;
+      item.bucket.totalTokens += tokens;
+      item.bucket.stepCount += stepCount;
+      item.bucket.coldCacheCount += src.coldCacheCount ?? 0;
+      item.convIds.add(conv.id);
+      if (conv.mtimeMs >= item.lastUsedMs) {
+        item.lastUsedMs = conv.mtimeMs;
+        item.lastUsedAt = conv.updatedAt;
+      }
+      grandTotalTokens += tokens;
+    }
+  }
+
+  return Array.from(agg.entries())
+    .map(([model, item]) => {
+      const { bucket, convIds, lastUsedAt } = item;
+      return {
+        model,
+        totalTokens: bucket.totalTokens,
+        totalInput: bucket.totalInput,
+        totalCacheRead: bucket.totalCacheRead,
+        totalUncachedInput: bucket.totalUncachedInput,
+        totalOutput: bucket.totalOutput,
+        hitRate:
+          bucket.totalInput > 0
+            ? bucket.totalCacheRead / bucket.totalInput
+            : 0,
+        shareOfTotalTokens:
+          grandTotalTokens > 0 ? bucket.totalTokens / grandTotalTokens : 0,
+        stepCount: bucket.stepCount,
+        coldCacheCount: bucket.coldCacheCount,
+        conversationCount: convIds.size,
+        lastUsedAt,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.totalTokens - a.totalTokens ||
+        b.stepCount - a.stepCount ||
+        a.model.localeCompare(b.model),
+    );
 }
 
 function computeWindowHitRate(points: DailyTrendPoint[]): number | null {
@@ -835,6 +1084,7 @@ export function getConversationStats(
   }
 
   const dailyTrends = buildDailyTrends(allConvs, 90);
+  const modelUsage = buildModelUsage(allConvs);
   const todaySummary = dailyTrends[dailyTrends.length - 1];
   const todayDate = todaySummary.date;
 
@@ -848,6 +1098,7 @@ export function getConversationStats(
   let globalTotalCacheRead = 0;
   let globalTotalUncached = 0;
   let globalTotalOutput = 0;
+  let globalTotalTokens = 0;
   let globalTotalSteps = 0;
   let activeConversations = 0;
   let deletedConversations = 0;
@@ -857,6 +1108,7 @@ export function getConversationStats(
     globalTotalCacheRead += item.totalCacheRead;
     globalTotalUncached += item.totalUncachedInput;
     globalTotalOutput += item.totalOutput;
+    globalTotalTokens += item.totalTokens ?? item.totalInput + item.totalOutput;
     globalTotalSteps += item.stepCount;
     if (item.deleted) {
       deletedConversations += 1;
@@ -873,6 +1125,7 @@ export function getConversationStats(
     totalConversations: allConvs.length,
     activeConversations,
     deletedConversations,
+    totalTokens: globalTotalTokens,
     totalInput: globalTotalInput,
     totalCacheRead: globalTotalCacheRead,
     totalUncachedInput: globalTotalUncached,
@@ -897,10 +1150,12 @@ export function getConversationStats(
       todaySummary,
       periodSummary,
       dailyTrends,
+      modelUsage,
       autoFollow,
       selectedId: null,
       selectedTitle: 'No conversation logs found',
       summary: {
+        totalTokens: 0,
         totalInput: 0,
         totalCacheRead: 0,
         totalUncachedInput: 0,
@@ -958,10 +1213,13 @@ export function getConversationStats(
     todaySummary,
     periodSummary,
     dailyTrends,
+    modelUsage,
     autoFollow,
     selectedId: selected.id,
     selectedTitle: selected.title,
     summary: {
+      totalTokens:
+        selected.totalTokens ?? selected.totalInput + selected.totalOutput,
       totalInput: selected.totalInput,
       totalCacheRead: selected.totalCacheRead,
       totalUncachedInput: selected.totalUncachedInput,

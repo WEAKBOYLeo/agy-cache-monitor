@@ -7,18 +7,35 @@ import type {
   CacheStatsResult,
   ConversationSummaryItem,
   DailyTrendPoint,
+  ModelUsageBucket,
+  ModelUsageSummary,
   StepMetric,
 } from './transcript.js';
 
 type TabId = 'overview' | 'trends' | 'conversations' | 'detail';
 type SortKey = 'recent' | 'rate_desc' | 'rate_asc' | 'tokens_desc';
 type StatusFilter = 'all' | 'active' | 'deleted';
+type TokenChartMode = 'composition' | 'model';
+type ModelScope = 'window' | 'all';
 
 const POLL_INTERVAL_MS = 10_000;
 const GAUGE_CIRCUMFERENCE = 251.33; // 2 * pi * 40
+const MODEL_PALETTE = [
+  '#38bdf8',
+  '#34d399',
+  '#a78bfa',
+  '#fbbf24',
+  '#f472b6',
+  '#fb7185',
+  '#2dd4bf',
+  '#60a5fa',
+];
+const OTHER_MODEL_COLOR = '#64748b';
 
 let activeTab: TabId = 'overview';
-let trendDays: 30 | 90 = 30;
+let trendDays: 7 | 30 | 90 = 30;
+let tokenChartMode: TokenChartMode = 'composition';
+let modelScope: ModelScope = 'window';
 let searchQuery = '';
 let statusFilter: StatusFilter = 'all';
 let sortKey: SortKey = 'recent';
@@ -28,6 +45,7 @@ let lastStats: CacheStatsResult | null = null;
 let pollTimer: number | null = null;
 let lastConvOptionsSig = '';
 let currentTrendWindow: DailyTrendPoint[] = [];
+let currentOverviewMiniDays: DailyTrendPoint[] = [];
 let activeTrendIdx = -1;
 let activeStepIdx = -1;
 
@@ -55,6 +73,7 @@ const el = {
   ovTodayPct: byId<HTMLElement>('ov-today-pct'),
   ovTodayDelta: byId<HTMLElement>('ov-today-delta'),
   ovTodaySub: byId<HTMLElement>('ov-today-sub'),
+  ovTodayTotal: byId<HTMLElement>('ov-today-total'),
   ovTodayCache: byId<HTMLElement>('ov-today-cache'),
   ovTodayUncached: byId<HTMLElement>('ov-today-uncached'),
   ovTodaySteps: byId<HTMLElement>('ov-today-steps'),
@@ -74,12 +93,22 @@ const el = {
   ovPeriodSummary: byId<HTMLElement>('ov-period-summary'),
   ovGotoTrends: byId<HTMLButtonElement>('ov-goto-trends'),
   ovMiniChart: byId<HTMLElement>('ov-mini-chart'),
+  ovGotoModels: byId<HTMLButtonElement>('ov-goto-models'),
+  ovModelList: byId<HTMLElement>('ov-model-list'),
   ovGotoConvs: byId<HTMLButtonElement>('ov-goto-convs'),
   ovRecentConvs: byId<HTMLElement>('ov-recent-convs'),
   // Trends
   dayButtons: Array.from(
-    document.querySelectorAll<HTMLButtonElement>('#view-trends .seg-btn'),
+    document.querySelectorAll<HTMLButtonElement>('#view-trends .seg-btn[data-days]'),
   ),
+  tokenModeButtons: Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#view-trends .token-mode-btn'),
+  ),
+  modelScopeButtons: Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#view-trends .model-scope-btn'),
+  ),
+  trKpiTotalTokens: byId<HTMLElement>('tr-kpi-total-tokens'),
+  trKpiTotalSub: byId<HTMLElement>('tr-kpi-total-sub'),
   trKpiRate: byId<HTMLElement>('tr-kpi-rate'),
   trKpiRange: byId<HTMLElement>('tr-kpi-range'),
   trKpiDays: byId<HTMLElement>('tr-kpi-days'),
@@ -88,9 +117,16 @@ const el = {
   trKpiBestDate: byId<HTMLElement>('tr-kpi-best-date'),
   trKpiCache: byId<HTMLElement>('tr-kpi-cache'),
   trKpiUncached: byId<HTMLElement>('tr-kpi-uncached'),
+  trKpiPeak: byId<HTMLElement>('tr-kpi-peak'),
+  trKpiPeakDate: byId<HTMLElement>('tr-kpi-peak-date'),
+  trTokenLegend: byId<HTMLElement>('tr-token-legend'),
+  trTokenChartContainer: byId<HTMLElement>('tr-token-chart-container'),
   trInspector: byId<HTMLElement>('tr-inspector'),
   trChartContainer: byId<HTMLElement>('tr-chart-container'),
+  trModelBars: byId<HTMLElement>('tr-model-bars'),
+  trModelTableBody: byId<HTMLElement>('tr-model-table-body'),
   trTableBody: byId<HTMLElement>('tr-table-body'),
+  chartTooltip: byId<HTMLElement>('chart-tooltip'),
   // Conversations
   convSearch: byId<HTMLInputElement>('conv-search'),
   convStatusFilter: byId<HTMLSelectElement>('conv-status-filter'),
@@ -199,6 +235,212 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function getModelColor(model: string): string {
+  if (!model || model === '其他') return OTHER_MODEL_COLOR;
+  let hash = 0;
+  for (let i = 0; i < model.length; i += 1) {
+    hash = (hash * 31 + model.charCodeAt(i)) >>> 0;
+  }
+  return MODEL_PALETTE[hash % MODEL_PALETTE.length];
+}
+
+function niceAxisMax(rawMax: number): number {
+  if (rawMax <= 0) return 1000;
+  const exp = Math.floor(Math.log10(rawMax));
+  const pow = 10 ** exp;
+  const norm = rawMax / pow;
+  if (norm <= 1.2) return 1.2 * pow;
+  if (norm <= 1.5) return 1.5 * pow;
+  if (norm <= 2) return 2 * pow;
+  if (norm <= 2.5) return 2.5 * pow;
+  if (norm <= 3) return 3 * pow;
+  if (norm <= 4) return 4 * pow;
+  if (norm <= 5) return 5 * pow;
+  if (norm <= 6) return 6 * pow;
+  if (norm <= 8) return 8 * pow;
+  return 10 * pow;
+}
+
+function positionTooltip(clientX: number, clientY: number): void {
+  const tip = el.chartTooltip;
+  if (tip.hidden) return;
+  const margin = 12;
+  const offset = 14;
+  const rect = tip.getBoundingClientRect();
+  let left = clientX + offset;
+  let top = clientY + offset;
+  if (left + rect.width + margin > window.innerWidth) {
+    left = Math.max(margin, clientX - rect.width - offset);
+  }
+  if (top + rect.height + margin > window.innerHeight) {
+    top = Math.max(margin, clientY - rect.height - offset);
+  }
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function showTooltip(html: string, clientX: number, clientY: number): void {
+  const tip = el.chartTooltip;
+  tip.innerHTML = html;
+  tip.hidden = false;
+  positionTooltip(clientX, clientY);
+}
+
+function hideTooltip(): void {
+  el.chartTooltip.hidden = true;
+}
+
+function buildDayTooltipHtml(point: DailyTrendPoint): string {
+  if (point.stepCount === 0 && point.totalTokens === 0) {
+    return `<div class="tt-header"><span class="tt-title">${escapeHtml(point.date)}</span><span class="badge">无调用</span></div>
+      <div class="tt-grid"><div class="tt-row"><span class="tt-label">模型调用</span><span class="tt-val">0 步</span></div></div>`;
+  }
+  const lvl = rateLevel(point.hitRate);
+  const modelsList = Object.entries(point.models || {})
+    .sort((a, b) => b[1].totalTokens - a[1].totalTokens)
+    .slice(0, 4);
+  const modelsHtml =
+    modelsList.length > 0
+      ? `<div class="tt-divider"></div>
+        <div class="tt-section-label">按模型分布</div>
+        <div class="tt-models">
+          ${modelsList
+            .map(([name, m]) => {
+              const mHit = m.totalInput > 0 ? m.totalCacheRead / m.totalInput : null;
+              return `<div class="tt-row">
+                <span class="tt-label"><span class="tt-dot" style="background:${getModelColor(name)}"></span>${escapeHtml(name)}</span>
+                <span class="tt-val">${fmtNum(m.totalTokens)} (${fmtPct(mHit)})</span>
+              </div>`;
+            })
+            .join('')}
+        </div>`
+      : '';
+  return `<div class="tt-header">
+      <span class="tt-title">${escapeHtml(point.date)}</span>
+      <span class="tt-val rate-${lvl}">命中率 ${fmtPct(point.hitRate)}</span>
+    </div>
+    <div class="tt-grid">
+      <div class="tt-row"><span class="tt-label">总 Token</span><span class="tt-val">${fmtExact(point.totalTokens)}</span></div>
+      <div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:var(--c-success)"></span>Cache Read</span><span class="tt-val">${fmtExact(point.totalCacheRead)}</span></div>
+      <div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:var(--c-warning)"></span>Uncached Input</span><span class="tt-val">${fmtExact(point.totalUncachedInput)}</span></div>
+      <div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:var(--c-output)"></span>Output</span><span class="tt-val">${fmtExact(point.totalOutput)}</span></div>
+      <div class="tt-row"><span class="tt-label">活跃情况</span><span class="tt-val">${point.conversationCount} 对话 · ${point.stepCount} 步 (冷 ${point.coldCacheCount})</span></div>
+    </div>
+    ${modelsHtml}`;
+}
+
+function buildStepTooltipHtml(step: StepMetric): string {
+  const lvl = rateLevel(step.hitRate);
+  const totalTok = step.totalInput + step.outputTokens;
+  const statusTag =
+    step.type === 'CHECKPOINT'
+      ? '<span class="tag tag-cp">Checkpoint</span>'
+      : step.isColdStart
+        ? '<span class="tag tag-cold">冷启动</span>'
+        : '<span class="tag tag-step">热缓存</span>';
+  return `<div class="tt-header">
+      <span class="tt-title">#${step.stepIndex} · ${escapeHtml(fmtTime(step.createdAt))}</span>
+      <span class="tt-val rate-${lvl}">${fmtPct(step.hitRate)}</span>
+    </div>
+    <div class="tt-grid">
+      <div class="tt-row"><span class="tt-label">模型</span><span class="tt-val">${escapeHtml(step.model || 'unknown')}</span></div>
+      <div class="tt-row"><span class="tt-label">类型</span><span class="tt-val">${escapeHtml(step.type)} ${statusTag}</span></div>
+      <div class="tt-row"><span class="tt-label">总 Token</span><span class="tt-val">${fmtExact(totalTok)}</span></div>
+      <div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:var(--c-success)"></span>Cache Read</span><span class="tt-val">${fmtExact(step.cacheRead)}</span></div>
+      <div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:var(--c-warning)"></span>Uncached Input</span><span class="tt-val">${fmtExact(step.uncachedInput)}</span></div>
+      <div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:var(--c-output)"></span>Output</span><span class="tt-val">${fmtExact(step.outputTokens)}</span></div>
+    </div>`;
+}
+
+function computeWindowModelUsage(points: DailyTrendPoint[]): ModelUsageSummary[] {
+  const agg = new Map<string, ModelUsageBucket>();
+  let grandTotal = 0;
+  for (const day of points) {
+    for (const [model, bucket] of Object.entries(day.models || {})) {
+      let cur = agg.get(model);
+      if (!cur) {
+        cur = {
+          totalTokens: 0,
+          totalInput: 0,
+          totalCacheRead: 0,
+          totalUncachedInput: 0,
+          totalOutput: 0,
+          stepCount: 0,
+          coldCacheCount: 0,
+        };
+        agg.set(model, cur);
+      }
+      cur.totalTokens += bucket.totalTokens;
+      cur.totalInput += bucket.totalInput;
+      cur.totalCacheRead += bucket.totalCacheRead;
+      cur.totalUncachedInput += bucket.totalUncachedInput;
+      cur.totalOutput += bucket.totalOutput;
+      cur.stepCount += bucket.stepCount;
+      cur.coldCacheCount += bucket.coldCacheCount;
+      grandTotal += bucket.totalTokens;
+    }
+  }
+  return Array.from(agg.entries())
+    .map(([model, b]) => ({
+      model,
+      totalTokens: b.totalTokens,
+      totalInput: b.totalInput,
+      totalCacheRead: b.totalCacheRead,
+      totalUncachedInput: b.totalUncachedInput,
+      totalOutput: b.totalOutput,
+      hitRate: b.totalInput > 0 ? b.totalCacheRead / b.totalInput : 0,
+      shareOfTotalTokens: grandTotal > 0 ? b.totalTokens / grandTotal : 0,
+      stepCount: b.stepCount,
+      coldCacheCount: b.coldCacheCount,
+      conversationCount: 0,
+      lastUsedAt: '',
+    }))
+    .sort(
+      (a, b) =>
+        b.totalTokens - a.totalTokens ||
+        b.stepCount - a.stepCount ||
+        a.model.localeCompare(b.model),
+    );
+}
+
+function renderModelBarsHtml(models: ModelUsageSummary[], limit = 0): string {
+  const items = limit > 0 ? models.slice(0, limit) : models;
+  if (!items.length) {
+    return '<div class="empty-box">暂无按模型消耗记录</div>';
+  }
+  const maxTok = Math.max(...items.map((m) => m.totalTokens), 1);
+  return items
+    .map((m) => {
+      const lvl = rateLevel(m.hitRate);
+      const color = getModelColor(m.model);
+      const sharePct = (m.shareOfTotalTokens * 100).toFixed(1);
+      const scaleWidth = Math.max(2, (m.totalTokens / maxTok) * 100);
+      const cShare = m.totalTokens > 0 ? (m.totalCacheRead / m.totalTokens) * scaleWidth : 0;
+      const uShare = m.totalTokens > 0 ? (m.totalUncachedInput / m.totalTokens) * scaleWidth : 0;
+      const oShare = m.totalTokens > 0 ? (m.totalOutput / m.totalTokens) * scaleWidth : 0;
+      return `<div class="model-row">
+        <div class="model-row-top">
+          <span class="model-name-wrap">
+            <span class="model-dot" style="background: ${color}"></span>
+            <span class="model-name" title="${escapeHtml(m.model)}">${escapeHtml(m.model)}</span>
+            <span class="badge">${sharePct}%</span>
+          </span>
+          <span class="model-meta-right mono-num">
+            <span><strong>${fmtNum(m.totalTokens)}</strong> tok</span>
+            <span class="rate-${lvl}">命中 ${fmtPct(m.hitRate)}</span>
+            <span style="color: var(--text-tertiary)">${fmtExact(m.stepCount)} 步</span>
+          </span>
+        </div>
+        <div class="stacked-bar" title="Cache ${fmtNum(m.totalCacheRead)} | Uncached ${fmtNum(m.totalUncachedInput)} | Output ${fmtNum(m.totalOutput)}">
+          <div class="stacked-cache" style="width: ${cShare.toFixed(2)}%"></div>
+          <div class="stacked-uncached" style="width: ${uShare.toFixed(2)}%"></div>
+          <div class="stacked-output" style="width: ${oShare.toFixed(2)}%"></div>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
 function stepBadgeInfo(step: StepMetric | null): { text: string; cls: string } {
   if (!step) return { text: '无数据', cls: 'badge' };
   if (step.type === 'CHECKPOINT') {
@@ -287,9 +529,11 @@ function renderOverview(stats: CacheStatsResult): void {
   }
 
   el.ovTodaySub.textContent = `${stats.todayDate} · ${todaySummary.conversationCount} 个活跃对话 · 共 ${fmtNum(todaySummary.totalInput)} 输入 Token`;
+  el.ovTodayTotal.textContent = fmtNum(todaySummary.totalTokens);
+  el.ovTodayTotal.title = `${fmtExact(todaySummary.totalTokens)} total tokens`;
   el.ovTodayCache.textContent = fmtNum(todaySummary.totalCacheRead);
   el.ovTodayUncached.textContent = fmtNum(todaySummary.totalUncachedInput);
-  el.ovTodaySteps.textContent = `${todaySummary.stepCount} (冷 ${todaySummary.coldCacheCount})`;
+  el.ovTodaySteps.textContent = `${fmtNum(todaySummary.totalOutput)} / ${todaySummary.stepCount}步`;
 
   // 2. Active conversation card
   const badge = stepBadgeInfo(latestStep);
@@ -309,7 +553,7 @@ function renderOverview(stats: CacheStatsResult): void {
     ? `${Math.max(0, Math.min(100, summary.overallHitRate * 100)).toFixed(1)}%`
     : '0%';
   el.ovActiveBar.className = `progress-fill fill-${activeLvl}`;
-  el.ovActiveMeta.textContent = `${summary.model} · ${summary.stepCount} 步 · ${fmtNum(summary.totalCacheRead)} / ${fmtNum(summary.totalInput)}`;
+  el.ovActiveMeta.textContent = `${summary.model} · ${summary.stepCount} 步 · 总计 ${fmtNum(summary.totalTokens)} tok`;
 
   // 3. Global summary card
   const globalLvl =
@@ -333,47 +577,58 @@ function renderOverview(stats: CacheStatsResult): void {
     globalSummary.totalInput > 0 ? Math.max(0, 100 - cacheShare) : 0;
   el.ovGlobalCacheBar.style.width = `${cacheShare.toFixed(1)}%`;
   el.ovGlobalUncachedBar.style.width = `${uncachedShare.toFixed(1)}%`;
-  el.ovGlobalTokens.textContent = `Cache ${fmtNum(globalSummary.totalCacheRead)} / Input ${fmtNum(globalSummary.totalInput)}`;
+  el.ovGlobalTokens.textContent = `Total ${fmtNum(globalSummary.totalTokens)} (Cache ${fmtNum(globalSummary.totalCacheRead)} · Out ${fmtNum(globalSummary.totalOutput)})`;
   el.ovPeriodSummary.textContent = `7日 ${fmtPct(periodSummary.last7dHitRate)} · 30日 ${fmtPct(periodSummary.last30dHitRate)}`;
 
-  // 4. Mini 14-day bar chart
+  // 4. Mini 14-day bar chart (with hover floating tooltip)
   const miniDays = stats.dailyTrends.slice(-14);
-  const w = 640;
-  const h = 84;
-  const padX = 8;
-  const padT = 8;
-  const padB = 18;
-  const plotW = w - padX * 2;
+  currentOverviewMiniDays = miniDays;
+  const w = 880;
+  const h = 132;
+  const padL = 34;
+  const padR = 10;
+  const padT = 10;
+  const padB = 22;
+  const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const slotW = plotW / Math.max(miniDays.length, 1);
-  const barW = Math.max(10, Math.min(28, slotW * 0.65));
+  const barW = Math.max(14, Math.min(36, slotW * 0.65));
+
+  const miniGrid = [0, 0.5, 1]
+    .map((p) => {
+      const y = padT + plotH * (1 - p);
+      const cls = p === 0 ? 'axis-line' : 'grid-line';
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" class="${cls}" />
+        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-text">${Math.round(p * 100)}%</text>`;
+    })
+    .join('');
 
   const miniBars = miniDays
     .map((d, i) => {
-      const x = padX + i * slotW + (slotW - barW) / 2;
+      const slotX = padL + i * slotW;
+      const x = slotX + (slotW - barW) / 2;
       const hasData = d.stepCount > 0 && d.hitRate !== null;
       const lvl = hasData ? rateLevel(d.hitRate) : 'empty';
       const barH = hasData ? Math.max(4, d.hitRate! * plotH) : 3;
       const y = padT + (plotH - barH);
-      const label = hasData
-        ? `${d.date} · 命中率 ${fmtPct(d.hitRate)} · ${d.stepCount}步 · Cache ${fmtNum(d.totalCacheRead)}`
-        : `${d.date} · 无调用`;
-      const showDate = i === 0 || i === miniDays.length - 1 || i % 3 === 0;
+      const showDate = i === 0 || i === miniDays.length - 1 || i % 2 === 0;
       const dateLbl = showDate
-        ? `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 4}" text-anchor="middle" class="axis-text">${d.date.slice(5)}</text>`
+        ? `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 5}" text-anchor="middle" class="axis-text">${d.date.slice(5)}</text>`
         : '';
-      return `<g>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" class="bar-${lvl}">
-          <title>${escapeHtml(label)}</title>
-        </rect>
+      return `<g class="chart-slot" data-idx="${i}">
+        <rect x="${slotX.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" class="chart-hit-bg" />
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" class="bar-${lvl}" />
         ${dateLbl}
       </g>`;
     })
     .join('');
 
-  el.ovMiniChart.innerHTML = `<svg viewBox="0 0 ${w} ${h}" class="svg-chart" style="height: 84px" role="img" aria-label="近14天趋势">${miniBars}</svg>`;
+  el.ovMiniChart.innerHTML = `<svg viewBox="0 0 ${w} ${h}" class="svg-chart" style="height: 132px" role="img" aria-label="近14天趋势">${miniGrid}${miniBars}</svg>`;
 
-  // 5. Recent active top 5 conversations
+  // 5. Top models distribution card
+  el.ovModelList.innerHTML = renderModelBarsHtml(stats.modelUsage, 4);
+
+  // 6. Recent active top 5 conversations
   el.ovRecentConvs.innerHTML = renderConvRowsHtml(
     stats.conversations.slice(0, 5),
   );
@@ -405,22 +660,167 @@ function updateTrendInspector(idx: number): void {
   `;
 }
 
+function renderTokenTrendChart(
+  slice: DailyTrendPoint[],
+  windowModels: ModelUsageSummary[],
+): void {
+  const width = 960;
+  const height = 280;
+  const padL = 52;
+  const padR = 14;
+  const padT = 16;
+  const padB = 26;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const n = slice.length;
+  const slotW = plotW / Math.max(n, 1);
+  const barW = Math.max(4, Math.min(26, slotW * 0.68));
+
+  const maxDayTokens = Math.max(...slice.map((d) => d.totalTokens), 0);
+  const yMax = niceAxisMax(maxDayTokens);
+  const tickStep = n <= 7 ? 1 : n <= 30 ? 4 : 10;
+
+  if (tokenChartMode === 'composition') {
+    el.trTokenLegend.innerHTML = `
+      <span class="legend-item"><span class="legend-swatch" style="background: var(--c-success)"></span>Cache Read</span>
+      <span class="legend-item"><span class="legend-swatch" style="background: var(--c-warning)"></span>Uncached Input</span>
+      <span class="legend-item"><span class="legend-swatch" style="background: var(--c-output)"></span>Output</span>
+    `;
+  } else {
+    const topModels = windowModels.slice(0, 6).map((m) => m.model);
+    const hasOthers = windowModels.length > 6;
+    const legendItems = topModels
+      .map(
+        (name) =>
+          `<span class="legend-item"><span class="legend-swatch" style="background: ${getModelColor(name)}"></span><span class="mono-num">${escapeHtml(name)}</span></span>`,
+      )
+      .join('');
+    const otherLegend = hasOthers
+      ? `<span class="legend-item"><span class="legend-swatch" style="background: ${OTHER_MODEL_COLOR}"></span>其他</span>`
+      : '';
+    el.trTokenLegend.innerHTML =
+      legendItems + otherLegend ||
+      '<span class="kpi-sub">当前区间暂无模型数据</span>';
+  }
+
+  const gridSvg = [0, 0.25, 0.5, 0.75, 1]
+    .map((p) => {
+      const y = padT + plotH * (1 - p);
+      const cls = p === 0 ? 'axis-line' : 'grid-line';
+      const val = yMax * p;
+      const lbl = p === 0 ? '0' : fmtNum(val);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" class="${cls}" />
+        <text x="${padL - 7}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-text">${lbl}</text>`;
+    })
+    .join('');
+
+  const topModelNames = windowModels.slice(0, 6).map((m) => m.model);
+  const topModelSet = new Set(topModelNames);
+
+  const slotsSvg = slice
+    .map((d, i) => {
+      const slotX = padL + i * slotW;
+      const barX = slotX + (slotW - barW) / 2;
+      const cx = slotX + slotW / 2;
+      const showTick =
+        i === 0 || i === n - 1 || (i % tickStep === 0 && n - 1 - i >= 2);
+      const xLabel = showTick
+        ? `<text x="${cx.toFixed(1)}" y="${height - 7}" text-anchor="middle" class="axis-text">${d.date.slice(5)}</text>`
+        : '';
+
+      if (d.totalTokens <= 0) {
+        const yEmpty = padT + plotH - 2;
+        return `<g class="chart-slot" data-idx="${i}">
+          <rect x="${slotX.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" class="chart-hit-bg" />
+          <rect x="${barX.toFixed(1)}" y="${yEmpty.toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" class="bar-empty" />
+          ${xLabel}
+        </g>`;
+      }
+
+      const segments: Array<{ value: number; fill: string; opacity?: string }> = [];
+      if (tokenChartMode === 'composition') {
+        if (d.totalCacheRead > 0) {
+          segments.push({ value: d.totalCacheRead, fill: 'var(--c-success)' });
+        }
+        if (d.totalUncachedInput > 0) {
+          segments.push({
+            value: d.totalUncachedInput,
+            fill: 'var(--c-warning)',
+            opacity: '0.88',
+          });
+        }
+        if (d.totalOutput > 0) {
+          segments.push({
+            value: d.totalOutput,
+            fill: 'var(--c-output)',
+            opacity: '0.9',
+          });
+        }
+      } else {
+        let otherTokens = 0;
+        for (const mName of topModelNames) {
+          const val = d.models?.[mName]?.totalTokens ?? 0;
+          if (val > 0) {
+            segments.push({ value: val, fill: getModelColor(mName) });
+          }
+        }
+        for (const [mName, bucket] of Object.entries(d.models || {})) {
+          if (!topModelSet.has(mName) && bucket.totalTokens > 0) {
+            otherTokens += bucket.totalTokens;
+          }
+        }
+        if (otherTokens > 0) {
+          segments.push({ value: otherTokens, fill: OTHER_MODEL_COLOR });
+        }
+      }
+
+      let cursorY = padT + plotH;
+      const segRects = segments
+        .map((seg, sIdx) => {
+          const segH = Math.max(1.5, (seg.value / yMax) * plotH);
+          cursorY -= segH;
+          const op = seg.opacity ? ` opacity="${seg.opacity}"` : '';
+          const rx = sIdx === segments.length - 1 ? ' rx="2"' : '';
+          return `<rect x="${barX.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${barW.toFixed(1)}" height="${segH.toFixed(1)}" fill="${seg.fill}"${op}${rx} />`;
+        })
+        .join('');
+
+      return `<g class="chart-slot" data-idx="${i}">
+        <rect x="${slotX.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" class="chart-hit-bg" />
+        ${segRects}
+        ${xLabel}
+      </g>`;
+    })
+    .join('');
+
+  el.trTokenChartContainer.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" style="height: 280px" role="img" aria-label="每日总 Token 消耗堆叠趋势图">
+    ${gridSvg}
+    ${slotsSvg}
+  </svg>`;
+}
+
 function renderTrends(stats: CacheStatsResult): void {
   const slice = stats.dailyTrends.slice(-trendDays);
   currentTrendWindow = slice;
+  const windowModels = computeWindowModelUsage(slice);
 
+  let totalTokens = 0;
   let totalInput = 0;
   let totalCacheRead = 0;
   let totalUncached = 0;
+  let totalOutput = 0;
   let totalSteps = 0;
   let activeDays = 0;
   let bestDay: DailyTrendPoint | null = null;
+  let peakDay: DailyTrendPoint | null = null;
   let lastActiveIdx = -1;
 
   slice.forEach((d, idx) => {
+    totalTokens += d.totalTokens;
     totalInput += d.totalInput;
     totalCacheRead += d.totalCacheRead;
     totalUncached += d.totalUncachedInput;
+    totalOutput += d.totalOutput;
     totalSteps += d.stepCount;
     if (d.stepCount > 0 && d.hitRate !== null) {
       activeDays += 1;
@@ -429,10 +829,17 @@ function renderTrends(stats: CacheStatsResult): void {
         bestDay = d;
       }
     }
+    if (d.totalTokens > 0 && (!peakDay || d.totalTokens > peakDay.totalTokens)) {
+      peakDay = d;
+    }
   });
 
   const windowRate = totalInput > 0 ? totalCacheRead / totalInput : null;
   const winLvl = rateLevel(windowRate);
+
+  el.trKpiTotalTokens.textContent = fmtNum(totalTokens);
+  el.trKpiTotalTokens.title = `${fmtExact(totalTokens)} total tokens`;
+  el.trKpiTotalSub.textContent = `In ${fmtNum(totalInput)} · Out ${fmtNum(totalOutput)}`;
 
   el.trKpiRate.textContent = fmtPct(windowRate);
   el.trKpiRate.className = `stat-tile-val rate-${winLvl}`;
@@ -440,6 +847,18 @@ function renderTrends(stats: CacheStatsResult): void {
     slice.length > 0
       ? `${slice[0].date.slice(5)} ~ ${slice[slice.length - 1].date.slice(5)}`
       : '--';
+
+  el.trKpiCache.textContent = fmtNum(totalCacheRead);
+  el.trKpiUncached.textContent = `Uncached ${fmtNum(totalUncached)}`;
+
+  if (peakDay !== null) {
+    const pd = peakDay as DailyTrendPoint;
+    el.trKpiPeak.textContent = fmtNum(pd.totalTokens);
+    el.trKpiPeakDate.textContent = `${pd.date} (${pd.stepCount}步)`;
+  } else {
+    el.trKpiPeak.textContent = '--';
+    el.trKpiPeakDate.textContent = '暂无数据';
+  }
 
   el.trKpiDays.textContent = `${activeDays} / ${slice.length} 天`;
   el.trKpiSteps.textContent = `共 ${fmtExact(totalSteps)} 步`;
@@ -453,37 +872,46 @@ function renderTrends(stats: CacheStatsResult): void {
     el.trKpiBestDate.textContent = '暂无数据';
   }
 
-  el.trKpiCache.textContent = fmtNum(totalCacheRead);
-  el.trKpiUncached.textContent = `Uncached ${fmtNum(totalUncached)}`;
+  // Chart 1: Enlarged Daily Total Token Usage Chart
+  renderTokenTrendChart(slice, windowModels);
 
-  // Composite SVG chart
-  const width = 720;
-  const height = 186;
-  const padL = 34;
-  const padR = 10;
-  const padT = 12;
-  const padB = 24;
+  // Chart 2: Enlarged Composite Cache Hit Rate SVG Chart
+  const width = 960;
+  const height = 250;
+  const padL = 44;
+  const padR = 14;
+  const padT = 16;
+  const padB = 26;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const n = slice.length;
   const slotW = plotW / Math.max(n, 1);
-  const barW = Math.max(2.5, Math.min(18, slotW * 0.66));
+  const barW = Math.max(4, Math.min(26, slotW * 0.66));
 
   const gridPcts = [0, 0.25, 0.5, 0.75, 1];
   const gridSvg = gridPcts
     .map((p) => {
       const y = padT + plotH * (1 - p);
       const cls = p === 0 ? 'axis-line' : 'grid-line';
-      const label =
-        p === 0 || p === 0.5 || p === 1
-          ? `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-text">${Math.round(p * 100)}%</text>`
-          : '';
-      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" class="${cls}" />${label}`;
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" class="${cls}" />
+        <text x="${padL - 7}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-text">${Math.round(p * 100)}%</text>`;
     })
     .join('');
 
+  const avgRefSvg =
+    windowRate !== null
+      ? (() => {
+          const refY = padT + plotH * (1 - Math.max(0, Math.min(1, windowRate)));
+          const labelY = Math.max(padT + 11, refY - 5);
+          const lblText = `均值 ${fmtPct(windowRate)}`;
+          return `<line x1="${padL}" y1="${refY.toFixed(1)}" x2="${width - padR}" y2="${refY.toFixed(1)}" class="ref-line" />
+            <rect x="${(width - padR - 72).toFixed(1)}" y="${(labelY - 10).toFixed(1)}" width="68" height="13" rx="3" fill="var(--bg-secondary)" opacity="0.9" />
+            <text x="${width - padR - 6}" y="${labelY.toFixed(1)}" text-anchor="end" class="ref-label">${lblText}</text>`;
+        })()
+      : '';
+
   const lineCoords: Array<{ x: number; y: number }> = [];
-  const tickStep = n <= 30 ? 5 : 15;
+  const tickStep = n <= 7 ? 1 : n <= 30 ? 4 : 10;
 
   const slotsSvg = slice
     .map((d, i) => {
@@ -499,9 +927,10 @@ function renderTrends(stats: CacheStatsResult): void {
         lineCoords.push({ x: cx, y: barY });
       }
 
-      const showTick = i === 0 || i === n - 1 || i % tickStep === 0;
+      const showTick =
+        i === 0 || i === n - 1 || (i % tickStep === 0 && n - 1 - i >= 2);
       const xLabel = showTick
-        ? `<text x="${cx.toFixed(1)}" y="${height - 6}" text-anchor="middle" class="axis-text">${d.date.slice(5)}</text>`
+        ? `<text x="${cx.toFixed(1)}" y="${height - 7}" text-anchor="middle" class="axis-text">${d.date.slice(5)}</text>`
         : '';
 
       return `<g class="chart-slot" data-idx="${i}">
@@ -519,13 +948,14 @@ function renderTrends(stats: CacheStatsResult): void {
   const dotsSvg = lineCoords
     .map(
       (p) =>
-        `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" class="trend-dot" />`,
+        `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" class="trend-dot" />`,
     )
     .join('');
 
-  el.trChartContainer.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" style="height: 186px" role="img" aria-label="每日缓存命中率复合趋势图">
+  el.trChartContainer.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" style="height: 250px" role="img" aria-label="每日缓存命中率复合趋势图">
     ${gridSvg}
     ${slotsSvg}
+    ${avgRefSvg}
     ${polylineSvg}
     ${dotsSvg}
   </svg>`;
@@ -538,6 +968,34 @@ function renderTrends(stats: CacheStatsResult): void {
         : slice.length - 1;
   updateTrendInspector(defaultIdx);
 
+  // Per-model breakdown section
+  const activeModels =
+    modelScope === 'window' ? windowModels : stats.modelUsage;
+  el.trModelBars.innerHTML = renderModelBarsHtml(activeModels);
+  el.trModelTableBody.innerHTML = activeModels.length
+    ? activeModels
+        .map((m) => {
+          const lvl = rateLevel(m.hitRate);
+          const color = getModelColor(m.model);
+          return `<tr>
+            <td>
+              <span class="model-name-wrap">
+                <span class="model-dot" style="background: ${color}"></span>
+                <span class="mono-num"><strong>${escapeHtml(m.model)}</strong></span>
+              </span>
+            </td>
+            <td class="mono-num">${(m.shareOfTotalTokens * 100).toFixed(1)}%</td>
+            <td class="mono-num"><strong>${fmtNum(m.totalTokens)}</strong></td>
+            <td class="mono-num rate-${lvl}"><strong>${fmtPct(m.hitRate)}</strong></td>
+            <td class="mono-num">${fmtNum(m.totalCacheRead)}</td>
+            <td class="mono-num">${fmtNum(m.totalUncachedInput)}</td>
+            <td class="mono-num" style="color: var(--c-output)">${fmtNum(m.totalOutput)}</td>
+            <td class="mono-num">${fmtExact(m.stepCount)} <span style="color: var(--text-tertiary)">(冷 ${m.coldCacheCount})</span></td>
+          </tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="8" class="empty-box">该范围内暂无模型使用记录</td></tr>';
+
   // Active days table (reverse chronological)
   const activeRows = [...slice]
     .filter((d) => d.stepCount > 0)
@@ -548,10 +1006,15 @@ function renderTrends(stats: CacheStatsResult): void {
         d.hitRate !== null
           ? Math.max(2, Math.min(100, d.hitRate * 100)).toFixed(1)
           : '0';
+      const topModelEntry = Object.entries(d.models || {}).sort(
+        (a, b) => b[1].totalTokens - a[1].totalTokens,
+      )[0];
+      const topModelHtml = topModelEntry
+        ? `<span class="chip mono-num">${escapeHtml(topModelEntry[0])}</span>`
+        : '<span style="color: var(--text-tertiary)">--</span>';
       return `<tr>
         <td class="mono-num"><strong>${escapeHtml(d.date)}</strong></td>
-        <td class="mono-num">${d.conversationCount}</td>
-        <td class="mono-num">${d.stepCount} <span style="color: var(--text-tertiary)">(冷 ${d.coldCacheCount})</span></td>
+        <td class="mono-num"><strong>${fmtNum(d.totalTokens)}</strong></td>
         <td>
           <div class="inline-rate">
             <span class="mono-num rate-${lvl}" style="min-width: 44px"><strong>${fmtPct(d.hitRate)}</strong></span>
@@ -560,14 +1023,16 @@ function renderTrends(stats: CacheStatsResult): void {
         </td>
         <td class="mono-num">${fmtNum(d.totalCacheRead)}</td>
         <td class="mono-num">${fmtNum(d.totalUncachedInput)}</td>
-        <td class="mono-num" style="color: var(--text-secondary)">${fmtNum(d.totalOutput)}</td>
+        <td class="mono-num" style="color: var(--c-output)">${fmtNum(d.totalOutput)}</td>
+        <td class="mono-num">${d.stepCount} <span style="color: var(--text-tertiary)">(冷 ${d.coldCacheCount})</span></td>
+        <td>${topModelHtml}</td>
       </tr>`;
     })
     .join('');
 
   el.trTableBody.innerHTML =
     activeRows ||
-    '<tr><td colspan="7" class="empty-box">该时间窗口内暂无活跃记录</td></tr>';
+    '<tr><td colspan="8" class="empty-box">该时间窗口内暂无活跃记录</td></tr>';
 }
 
 function renderConversations(stats: CacheStatsResult): void {
@@ -705,24 +1170,24 @@ function renderDetail(stats: CacheStatsResult): void {
     return;
   }
 
-  const width = 680;
-  const height = 144;
-  const padL = 32;
-  const padR = 8;
-  const padT = 10;
-  const padB = 18;
+  const width = 960;
+  const height = 230;
+  const padL = 40;
+  const padR = 12;
+  const padT = 14;
+  const padB = 22;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const n = recentSteps.length;
   const slotW = plotW / Math.max(n, 1);
-  const barW = Math.max(4, Math.min(22, slotW * 0.7));
+  const barW = Math.max(5, Math.min(26, slotW * 0.7));
 
   const gridSvg = [0, 0.5, 1]
     .map((p) => {
       const y = padT + plotH * (1 - p);
       const cls = p === 0 ? 'axis-line' : 'grid-line';
       return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" class="${cls}" />
-      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-text">${Math.round(p * 100)}%</text>`;
+      <text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-text">${Math.round(p * 100)}%</text>`;
     })
     .join('');
 
@@ -738,7 +1203,7 @@ function renderDetail(stats: CacheStatsResult): void {
         step.type === 'CHECKPOINT' ? `bar-${lvl} bar-checkpoint` : `bar-${lvl}`;
       const cpDot =
         step.type === 'CHECKPOINT'
-          ? `<circle cx="${(barX + barW / 2).toFixed(1)}" cy="${(height - 7).toFixed(1)}" r="2.5" class="dot-checkpoint" />`
+          ? `<circle cx="${(barX + barW / 2).toFixed(1)}" cy="${(height - 7).toFixed(1)}" r="2.8" class="dot-checkpoint" />`
           : '';
       return `<g class="chart-slot" data-idx="${i}">
         <rect x="${slotX.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" class="chart-hit-bg" />
@@ -748,7 +1213,7 @@ function renderDetail(stats: CacheStatsResult): void {
     })
     .join('');
 
-  el.dtChartContainer.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" style="height: 144px" role="img" aria-label="逐轮缓存命中率柱状图">
+  el.dtChartContainer.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="svg-chart" style="height: 230px" role="img" aria-label="逐轮缓存命中率柱状图">
     ${gridSvg}
     ${barsSvg}
   </svg>`;
@@ -802,6 +1267,7 @@ function renderAll(stats: CacheStatsResult): void {
 }
 
 function switchTab(tab: TabId): void {
+  hideTooltip();
   activeTab = tab;
   el.navTabs.forEach((btn) => {
     const isTarget = btn.dataset.tab === tab;
@@ -887,18 +1353,49 @@ el.ovGotoTrends.addEventListener('click', () => {
   switchTab('trends');
 });
 
+el.ovGotoModels.addEventListener('click', () => {
+  switchTab('trends');
+});
+
 el.ovGotoConvs.addEventListener('click', () => {
   switchTab('conversations');
 });
 
 el.dayButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
-    const days = Number(btn.dataset.days) === 90 ? 90 : 30;
+    const raw = Number(btn.dataset.days);
+    const days: 7 | 30 | 90 = raw === 7 ? 7 : raw === 90 ? 90 : 30;
     if (days === trendDays) return;
     trendDays = days;
     activeTrendIdx = -1;
     el.dayButtons.forEach((b) =>
       b.classList.toggle('is-active', Number(b.dataset.days) === trendDays),
+    );
+    if (lastStats) renderTrends(lastStats);
+  });
+});
+
+el.tokenModeButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode: TokenChartMode =
+      btn.dataset.tokenMode === 'model' ? 'model' : 'composition';
+    if (mode === tokenChartMode) return;
+    tokenChartMode = mode;
+    el.tokenModeButtons.forEach((b) =>
+      b.classList.toggle('is-active', b.dataset.tokenMode === tokenChartMode),
+    );
+    if (lastStats) renderTrends(lastStats);
+  });
+});
+
+el.modelScopeButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const scope: ModelScope =
+      btn.dataset.modelScope === 'all' ? 'all' : 'window';
+    if (scope === modelScope) return;
+    modelScope = scope;
+    el.modelScopeButtons.forEach((b) =>
+      b.classList.toggle('is-active', b.dataset.modelScope === modelScope),
     );
     if (lastStats) renderTrends(lastStats);
   });
@@ -950,32 +1447,68 @@ el.refreshBtn.addEventListener('click', () => {
   void refresh();
 });
 
-function handleTrendChartEvent(event: Event): void {
+function handleOverviewMiniHover(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   const slot = target?.closest<HTMLElement>('.chart-slot[data-idx]');
-  if (!slot) return;
+  if (!slot) {
+    hideTooltip();
+    return;
+  }
+  const idx = Number(slot.dataset.idx);
+  const point = currentOverviewMiniDays[idx];
+  if (point) {
+    showTooltip(buildDayTooltipHtml(point), event.clientX, event.clientY);
+  }
+}
+
+el.ovMiniChart.addEventListener('mousemove', handleOverviewMiniHover);
+el.ovMiniChart.addEventListener('mouseleave', hideTooltip);
+
+function handleTrendChartEvent(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  const slot = target?.closest<HTMLElement>('.chart-slot[data-idx]');
+  if (!slot) {
+    hideTooltip();
+    return;
+  }
   const idx = Number(slot.dataset.idx);
   if (Number.isInteger(idx)) {
     updateTrendInspector(idx);
+    const point = currentTrendWindow[idx];
+    if (point) {
+      showTooltip(buildDayTooltipHtml(point), event.clientX, event.clientY);
+    }
   }
 }
 
-el.trChartContainer.addEventListener('mouseover', handleTrendChartEvent);
-el.trChartContainer.addEventListener('click', handleTrendChartEvent);
+el.trTokenChartContainer.addEventListener('mousemove', handleTrendChartEvent);
+el.trTokenChartContainer.addEventListener('click', handleTrendChartEvent);
+el.trTokenChartContainer.addEventListener('mouseleave', hideTooltip);
 
-function handleStepChartEvent(event: Event): void {
+el.trChartContainer.addEventListener('mousemove', handleTrendChartEvent);
+el.trChartContainer.addEventListener('click', handleTrendChartEvent);
+el.trChartContainer.addEventListener('mouseleave', hideTooltip);
+
+function handleStepChartEvent(event: MouseEvent): void {
   if (!lastStats) return;
   const target = event.target as HTMLElement | null;
   const slot = target?.closest<HTMLElement>('.chart-slot[data-idx]');
-  if (!slot) return;
+  if (!slot) {
+    hideTooltip();
+    return;
+  }
   const idx = Number(slot.dataset.idx);
-  if (Number.isInteger(idx)) {
+  const step = lastStats.recentSteps[idx];
+  if (Number.isInteger(idx) && step) {
     updateDetailStepInspector(lastStats.recentSteps, idx);
+    showTooltip(buildStepTooltipHtml(step), event.clientX, event.clientY);
   }
 }
 
-el.dtChartContainer.addEventListener('mouseover', handleStepChartEvent);
+el.dtChartContainer.addEventListener('mousemove', handleStepChartEvent);
 el.dtChartContainer.addEventListener('click', handleStepChartEvent);
+el.dtChartContainer.addEventListener('mouseleave', hideTooltip);
+window.addEventListener('scroll', hideTooltip, { passive: true });
 
 // MCP Apps SDK lifecycle (handlers registered before connect)
 app.ontoolinput = (params) => {
