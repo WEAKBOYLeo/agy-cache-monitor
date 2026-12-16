@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/WEAKBOYLeo/agy-cache-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/WEAKBOYLeo/agy-cache-monitor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![MCP App](https://img.shields.io/badge/MCP-App%20UI-38BDF8)](src/server.ts)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-64748B)](#快速开始)
 
@@ -56,7 +56,7 @@
 - **静默实时轮询**：面板可见时每 10 秒自动刷新一次（感知 `document.hidden`，异常时自动指数退避），不占用模型对话轮次。
 - **删会话不丢统计**：通过跨进程文件锁与原子写入将对话汇总、按模型统计与小时 / 日桶持久化到 `history.json`。已删除的有消耗对话会**永久保留**聚合统计以确保长期趋势准确，其逐轮明细（`recentSteps`）在 14 天后清理，小时桶保留 48 小时，日桶保留 120 天。
 - **纯本地、零外网上报**：直接读取本地 `~/.gemini/antigravity/brain` 日志文件，无任何遥测或外部请求。
-- **单文件打包、零运行时依赖**：通过 `esbuild` 打包为独立的 `dist/app.html` 与 `dist/server.mjs`，拷贝到任何装有 Node.js `>=20` 的机器即可运行。
+- **单文件打包、零运行时依赖**：通过 `esbuild` 打包为独立的 `dist/app.html` 与 `dist/server.mjs`，拷贝到任何装有 Node.js `>=22` 的机器即可运行。
 - **跨平台 & Remote SSH 友好**：原生支持 Linux、macOS 与 Windows，支持 Antigravity Remote SSH 远程开发主机部署。
 
 ---
@@ -65,7 +65,7 @@
 
 ### 环境要求
 
-- **Node.js `>=20.0.0`**（推荐 v20 或 v22+）
+- **Node.js `>=22.0.0`**（推荐 v22、v24 或 v26 LTS）
 - **Antigravity** IDE / CLI
 
 ### 从源码构建安装

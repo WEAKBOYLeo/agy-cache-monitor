@@ -165,7 +165,7 @@ async function build() {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: ['node20'],
+    target: ['node22'],
     define,
     banner: {
       js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",

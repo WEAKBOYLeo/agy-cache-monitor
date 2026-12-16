@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/WEAKBOYLeo/agy-cache-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/WEAKBOYLeo/agy-cache-monitor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![MCP App](https://img.shields.io/badge/MCP-App%20UI-38BDF8)](src/server.ts)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-64748B)](#quick-start)
 [![M8ven Score](https://m8ven.ai/badge/mcp/weakboyleo-agy-cache-monitor-8cuk82?v=e363a5a839d895c05fed0e95032763a0)](https://m8ven.ai/mcp/weakboyleo-agy-cache-monitor-8cuk82?s=readme)
@@ -57,7 +57,7 @@ Prompt caching is one of the highest-leverage cost and latency optimizations in 
 - **Silent Live Polling**: Refreshes automatically every 10 seconds while the panel is visible (`document.hidden` aware, with exponential backoff on errors) without triggering model turns.
 - **Deletion-Resilient Persistence**: Persists conversation summaries, per-model totals, and daily/hourly token buckets to `history.json` with atomic cross-process writes. Deleted conversations with token usage keep their aggregate summaries permanently for long-term analytics, while their per-step `recentSteps` are pruned after 14 days (and hourly buckets after 48 hours; daily buckets after 120 days).
 - **100% Local & Privacy-First**: Reads transcripts directly from your local Antigravity brain directory (`~/.gemini/antigravity/brain`). Zero external network calls.
-- **Zero Runtime Dependencies**: Compiled with `esbuild` into two standalone artifacts (`dist/app.html` and `dist/server.mjs`) — copy the built plugin folder to any machine with Node.js `>=20` and it works immediately.
+- **Zero Runtime Dependencies**: Compiled with `esbuild` into two standalone artifacts (`dist/app.html` and `dist/server.mjs`) — copy the built plugin folder to any machine with Node.js `>=22` and it works immediately.
 - **Cross-Platform & Remote SSH Ready**: Works natively on Linux, macOS, and Windows, including Antigravity Remote SSH hosts (install onto the remote host where the MCP server executes).
 
 ---
@@ -66,7 +66,7 @@ Prompt caching is one of the highest-leverage cost and latency optimizations in 
 
 ### Prerequisites
 
-- **Node.js `>=20.0.0`** (v20 or v22+ recommended)
+- **Node.js `>=22.0.0`** (v22, v24, or v26 LTS recommended)
 - **Antigravity** IDE / CLI
 
 ### Install from Source
