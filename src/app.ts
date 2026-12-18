@@ -138,6 +138,8 @@ let stackMode: StackMode = 'composition';
 let showHitLine = true;
 let selectedModel: string | null = null;
 let selectedConvId = ''; // '' = 自动跟随最新对话
+let selectedDeviceId = 'all';
+let lastDevicesSig = '';
 let searchQuery = '';
 let statusFilter: StatusFilter = 'all';
 let sortKey: SortKey = 'tokens_desc';
@@ -189,6 +191,7 @@ function byId<T extends HTMLElement>(id: string): T {
 const el = {
   refreshBtn: byId<HTMLButtonElement>('refresh-btn'),
   themeBtn: byId<HTMLButtonElement>('theme-btn'),
+  deviceFilter: byId<HTMLSelectElement>('device-filter'),
   utc8Clock: byId<HTMLElement>('utc8-clock'),
   errorBanner: byId<HTMLElement>('error-banner'),
   globalRangeWrap: byId<HTMLElement>('global-range-wrap'),
@@ -636,6 +639,11 @@ function convRowHtml(conv: ConversationSummaryItem): string {
   const pctStr = hasSteps ? fmtPct(conv.overallHitRate) : '--';
   const vol = fmtM(conv.totalTokens);
   const delTag = conv.deleted ? '<span class="tag tag-del">已删除</span>' : '';
+  const showDevTag =
+    Boolean(conv.deviceName) && (lastStats?.devices?.length ?? 0) > 1;
+  const devTag = showDevTag
+    ? `<span class="tag" title="设备: ${escapeHtml(conv.deviceId || conv.deviceName || '')}">${escapeHtml(conv.deviceName || '')}</span>`
+    : '';
   const coldTag =
     conv.coldCacheCount > 0 ? `<span class="tag tag-cold">冷 ${conv.coldCacheCount}</span>` : '';
   return `<button class="conv-row" data-conv-id="${escapeHtml(conv.id)}" type="button">
@@ -643,6 +651,7 @@ function convRowHtml(conv: ConversationSummaryItem): string {
       <div class="conv-title" title="${escapeHtml(conv.title)}">${escapeHtml(conv.title)}</div>
       <div class="conv-sub mono">
         <span class="model-tag"><span class="tt-dot" style="background:${getModelColor(conv.model)}"></span>${escapeHtml(conv.model || 'unknown')}</span>
+        ${devTag}
         <span>${escapeHtml(fmtUtc8Short(conv.updatedAt))} UTC+8</span>
         <span>${conv.stepCount} 步</span>
         ${coldTag}
@@ -1252,9 +1261,45 @@ function renderDetail(stats: CacheStatsResult): void {
 
 // ---------- Global render / navigation ----------
 
+function renderDeviceFilter(stats: CacheStatsResult): void {
+  const devices = stats.devices ?? [];
+  const syncEnabled = Boolean(stats.sync?.enabled);
+  if (!syncEnabled && devices.length <= 1) {
+    el.deviceFilter.hidden = true;
+    return;
+  }
+  el.deviceFilter.hidden = false;
+  const sig = devices
+    .map((d) => `${d.deviceId}:${d.deviceName}:${d.conversationCount}`)
+    .join('|');
+  if (sig !== lastDevicesSig) {
+    lastDevicesSig = sig;
+    const opts = [
+      `<option value="all">全部设备 (${devices.length})</option>`,
+      ...devices.map(
+        (d) =>
+          `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.deviceName)} (${d.conversationCount})</option>`,
+      ),
+    ];
+    el.deviceFilter.innerHTML = opts.join('');
+  }
+  if (stats.selectedDeviceId) {
+    selectedDeviceId = stats.selectedDeviceId;
+  }
+  el.deviceFilter.value = selectedDeviceId || 'all';
+  if (stats.sync?.lastError) {
+    el.deviceFilter.title = `Hub 同步异常: ${stats.sync.lastError}`;
+  } else if (stats.sync?.lastPullAt) {
+    el.deviceFilter.title = `已连接 Hub (${stats.sync.hubUrl || ''}) · 最近同步 ${fmtUtc8Short(stats.sync.lastPullAt)}`;
+  } else if (stats.sync?.hubUrl) {
+    el.deviceFilter.title = `Hub: ${stats.sync.hubUrl}`;
+  }
+}
+
 function renderAll(stats: CacheStatsResult): void {
   hideTooltip();
   lastStats = stats;
+  renderDeviceFilter(stats);
   if (stats.requestedNotFound && selectedConvId) {
     selectedConvId = stats.selectedId || '';
     showError('请求的对话不存在，已自动切换至最新活跃对话');
@@ -1334,6 +1379,9 @@ async function refresh(): Promise<void> {
     const args: Record<string, unknown> = { max_steps: 200 };
     if (selectedConvId) {
       args.conversation_id = selectedConvId;
+    }
+    if (selectedDeviceId && selectedDeviceId !== 'all') {
+      args.device_id = selectedDeviceId;
     }
     const result = await app.callServerTool({
       name: 'get_cache_stats',
@@ -1490,6 +1538,14 @@ el.detailSelect.addEventListener('change', () => {
 
 bindConvListClick(el.recentConvList);
 bindConvListClick(el.allConvList);
+
+el.deviceFilter.addEventListener('change', () => {
+  selectedDeviceId = el.deviceFilter.value || 'all';
+  selectedConvId = '';
+  lastAllConvSig = '';
+  lastConvOptionsSig = '';
+  void refresh();
+});
 
 el.refreshBtn.addEventListener('click', () => {
   consecutiveErrors = 0;

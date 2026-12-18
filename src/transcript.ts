@@ -1,30 +1,30 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  getLocalDeviceIdentity,
+  getSyncStatus,
+  loadRemoteCache,
+  triggerHubSync,
+} from './sync-client.js';
+import {
+  isNewerConversation,
+  type DailyBucket,
+  type DeviceInfo,
+  type ModelUsageBucket,
+  type PersistedConversation,
+  type StepMetric,
+  type SyncStatus,
+} from './sync-types.js';
 
-export interface StepMetric {
-  stepIndex: number;
-  type: string;
-  model: string;
-  createdAt: string;
-  localDate: string;
-  uncachedInput: number;
-  cacheRead: number;
-  totalInput: number;
-  outputTokens: number;
-  hitRate: number | null;
-  isColdStart: boolean;
-}
-
-export interface ModelUsageBucket {
-  totalTokens: number;
-  totalInput: number;
-  totalCacheRead: number;
-  totalUncachedInput: number;
-  totalOutput: number;
-  stepCount: number;
-  coldCacheCount: number;
-}
+export type {
+  DailyBucket,
+  DeviceInfo,
+  ModelUsageBucket,
+  PersistedConversation,
+  StepMetric,
+  SyncStatus,
+};
 
 export interface ModelUsageSummary {
   model: string;
@@ -39,43 +39,6 @@ export interface ModelUsageSummary {
   coldCacheCount: number;
   conversationCount: number;
   lastUsedAt: string;
-}
-
-export interface DailyBucket {
-  totalTokens?: number;
-  totalInput: number;
-  totalCacheRead: number;
-  totalUncachedInput: number;
-  totalOutput: number;
-  stepCount: number;
-  coldCacheCount: number;
-  byModel?: Record<string, ModelUsageBucket>;
-}
-
-export interface PersistedConversation {
-  id: string;
-  title: string;
-  model: string;
-  updatedAt: string;
-  localDate: string;
-  mtimeMs: number;
-  size: number;
-  deleted: boolean;
-  deletedAt?: string;
-  stepCount: number;
-  checkpointCount: number;
-  coldCacheCount: number;
-  totalTokens?: number;
-  totalInput: number;
-  totalCacheRead: number;
-  totalUncachedInput: number;
-  totalOutput: number;
-  overallHitRate: number;
-  latestHitRate: number | null;
-  daily: Record<string, DailyBucket>;
-  hourly?: Record<string, DailyBucket>;
-  byModel?: Record<string, ModelUsageBucket>;
-  recentSteps: StepMetric[];
 }
 
 export interface PersistedStore {
@@ -93,6 +56,8 @@ export interface ConversationSummaryItem {
   model: string;
   deleted: boolean;
   deletedAt?: string;
+  deviceId?: string;
+  deviceName?: string;
   stepCount: number;
   checkpointCount: number;
   coldCacheCount: number;
@@ -119,6 +84,8 @@ export interface ConversationSummaryDetail {
   updatedAt: string;
   deleted: boolean;
   deletedAt?: string;
+  deviceId?: string;
+  deviceName?: string;
 }
 
 export interface DailyTrendPoint {
@@ -215,6 +182,9 @@ export interface CacheStatsResult {
   conversations: ConversationSummaryItem[];
   globalSummary: GlobalSummary;
   persistence: PersistenceInfo;
+  devices?: DeviceInfo[];
+  selectedDeviceId?: string;
+  sync?: SyncStatus;
 }
 
 interface ParsedTranscript {
@@ -1670,6 +1640,7 @@ export function startBackgroundSync(): BackgroundSyncHandle {
     try {
       const store = syncTranscripts();
       refreshWatchers(store);
+      void triggerHubSync(getDataDir(), () => loadStore().conversations);
     } catch (err) {
       console.error('Background sync failed:', err);
     }
@@ -1787,6 +1758,8 @@ function toConversationSummaryItem(
     model: item.model,
     deleted: item.deleted,
     deletedAt: item.deletedAt,
+    deviceId: item.deviceId,
+    deviceName: item.deviceName,
     stepCount: item.stepCount,
     checkpointCount: item.checkpointCount,
     coldCacheCount: item.coldCacheCount,
@@ -2103,12 +2076,58 @@ function computeWindowHitRate(points: DailyTrendPoint[]): number | null {
 export function getConversationStats(
   conversationId?: string,
   maxSteps = DEFAULT_MAX_STEPS,
+  deviceId?: string,
 ): CacheStatsResult {
   const brainDir = getBrainDir();
+  const dataDir = getDataDir();
   const store = syncTranscripts();
-  const allConvs = Object.values(store.conversations).sort(
-    (a, b) => b.mtimeMs - a.mtimeMs,
-  );
+  void triggerHubSync(dataDir, () => store.conversations, 2_000);
+  const identity = getLocalDeviceIdentity(dataDir);
+  const remote = loadRemoteCache(dataDir);
+  const syncStatus = getSyncStatus(dataDir);
+
+  const mergedById = new Map<string, PersistedConversation>();
+  for (const conv of Object.values(store.conversations)) {
+    mergedById.set(conv.id, {
+      ...conv,
+      deviceId: identity.deviceId,
+      deviceName: identity.deviceName,
+    });
+  }
+  for (const conv of remote.conversations) {
+    const existing = mergedById.get(conv.id);
+    if (isNewerConversation(conv, existing)) {
+      mergedById.set(conv.id, conv);
+    }
+  }
+
+  const localDeviceInfo: DeviceInfo = {
+    deviceId: identity.deviceId,
+    deviceName: identity.deviceName,
+    lastSyncAt: store.updatedAt || new Date().toISOString(),
+    conversationCount: Object.keys(store.conversations).length,
+  };
+  const deviceMap = new Map<string, DeviceInfo>();
+  deviceMap.set(identity.deviceId, localDeviceInfo);
+  for (const dev of remote.devices) {
+    if (dev.deviceId !== identity.deviceId) {
+      deviceMap.set(dev.deviceId, dev);
+    }
+  }
+  const devices = Array.from(deviceMap.values());
+
+  const requestedDeviceId =
+    typeof deviceId === 'string' && deviceId.trim() && deviceId.trim() !== 'all'
+      ? deviceId.trim()
+      : '';
+  const selectedDeviceId =
+    requestedDeviceId && deviceMap.has(requestedDeviceId)
+      ? requestedDeviceId
+      : 'all';
+
+  const allConvs = Array.from(mergedById.values())
+    .filter((c) => selectedDeviceId === 'all' || c.deviceId === selectedDeviceId)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
   const safeMaxSteps =
     typeof maxSteps === 'number' && Number.isFinite(maxSteps) && maxSteps > 0
       ? Math.min(MAX_STEPS_LIMIT, Math.floor(maxSteps))
@@ -2121,7 +2140,7 @@ export function getConversationStats(
 
   let selected: PersistedConversation | undefined;
   if (!autoFollow) {
-    selected = store.conversations[requestedId];
+    selected = allConvs.find((c) => c.id === requestedId);
     if (!selected) {
       requestedNotFound = true;
       autoFollow = true;
@@ -2237,11 +2256,16 @@ export function getConversationStats(
       conversations,
       globalSummary,
       persistence,
+      devices,
+      selectedDeviceId,
+      sync: syncStatus,
     };
   }
 
   let recentSteps = selected.recentSteps.slice(-safeMaxSteps);
+  const isLocalSelected = !selected.deviceId || selected.deviceId === identity.deviceId;
   if (
+    isLocalSelected &&
     !selected.deleted &&
     safeMaxSteps > selected.recentSteps.length &&
     selected.stepCount > selected.recentSteps.length
@@ -2320,11 +2344,16 @@ export function getConversationStats(
       updatedAt: selected.updatedAt,
       deleted: selected.deleted,
       deletedAt: selected.deletedAt,
+      deviceId: selected.deviceId,
+      deviceName: selected.deviceName,
     },
     latestStep,
     recentSteps,
     conversations,
     globalSummary,
     persistence,
+    devices,
+    selectedDeviceId,
+    sync: syncStatus,
   };
 }

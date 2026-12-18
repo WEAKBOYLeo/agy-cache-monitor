@@ -33,7 +33,9 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "build:bundle": "node scripts/build.mjs --bundle-only",
-    "test": "npm run build:bundle && node scripts/test-mcp.mjs"
+    "hub": "node dist/hub.mjs",
+    "test": "npm run build:bundle && node scripts/test-mcp.mjs && node scripts/test-hub.mjs",
+    "test:hub": "npm run build:bundle && node scripts/test-hub.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

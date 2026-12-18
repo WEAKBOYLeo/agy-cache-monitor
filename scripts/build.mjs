@@ -172,14 +172,31 @@ async function build() {
     },
   });
 
+  // 2b. Bundle Node Hub server into single dist/hub.mjs
+  await esbuild.build({
+    entryPoints: [path.join(projectRoot, 'src', 'hub.ts')],
+    outfile: path.join(distDir, 'hub.mjs'),
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: ['node22'],
+    define,
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+
   const htmlSizeKb = (Buffer.byteLength(bundledHtml, 'utf8') / 1024).toFixed(1);
   const serverSizeKb = (
     fs.statSync(path.join(distDir, 'server.mjs')).size / 1024
   ).toFixed(1);
+  const hubSizeKb = (
+    fs.statSync(path.join(distDir, 'hub.mjs')).size / 1024
+  ).toFixed(1);
 
   if (bundleOnly) {
     console.log(
-      `Bundled cache-monitor: app.html=${htmlSizeKb} KiB, server.mjs=${serverSizeKb} KiB -> ${distDir}`,
+      `Bundled cache-monitor: app.html=${htmlSizeKb} KiB, server.mjs=${serverSizeKb} KiB, hub.mjs=${hubSizeKb} KiB -> ${distDir}`,
     );
     return;
   }

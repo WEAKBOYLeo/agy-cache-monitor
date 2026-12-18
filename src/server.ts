@@ -12,6 +12,10 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
+  setHubClientConfig,
+  type HubClientConfig,
+} from './sync-client.js';
+import {
   getConversationStats,
   setDataDir,
   startBackgroundSync,
@@ -23,20 +27,39 @@ const SERVER_VERSION =
 const MAX_STEPS_MIN = 1;
 const MAX_STEPS_MAX = 200;
 
-function parseDataDirArg(argv: string[]): string | undefined {
+function parseCliArgs(argv: string[]): {
+  dataDir?: string;
+  hubConfig: HubClientConfig;
+} {
+  let dataDir: string | undefined;
+  const hubConfig: HubClientConfig = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg.startsWith('--data-dir=')) {
-      return arg.slice('--data-dir='.length);
-    }
-    if (arg.startsWith('--data_dir=')) {
-      return arg.slice('--data_dir='.length);
-    }
-    if ((arg === '--data-dir' || arg === '--data_dir') && i + 1 < argv.length) {
-      return argv[i + 1];
+      dataDir = arg.slice('--data-dir='.length);
+    } else if (arg.startsWith('--data_dir=')) {
+      dataDir = arg.slice('--data_dir='.length);
+    } else if ((arg === '--data-dir' || arg === '--data_dir') && i + 1 < argv.length) {
+      dataDir = argv[++i];
+    } else if (arg.startsWith('--hub-url=')) {
+      hubConfig.hubUrl = arg.slice('--hub-url='.length);
+    } else if (arg === '--hub-url' && i + 1 < argv.length) {
+      hubConfig.hubUrl = argv[++i];
+    } else if (arg.startsWith('--hub-token=')) {
+      hubConfig.token = arg.slice('--hub-token='.length);
+    } else if (arg === '--hub-token' && i + 1 < argv.length) {
+      hubConfig.token = argv[++i];
+    } else if (arg.startsWith('--device-id=')) {
+      hubConfig.deviceId = arg.slice('--device-id='.length);
+    } else if (arg === '--device-id' && i + 1 < argv.length) {
+      hubConfig.deviceId = argv[++i];
+    } else if (arg.startsWith('--device-name=')) {
+      hubConfig.deviceName = arg.slice('--device-name='.length);
+    } else if (arg === '--device-name' && i + 1 < argv.length) {
+      hubConfig.deviceName = argv[++i];
     }
   }
-  return undefined;
+  return { dataDir, hubConfig };
 }
 
 const APP_URI = 'ui://cache-monitor/app.html';
@@ -189,6 +212,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             maximum: MAX_STEPS_MAX,
             description: 'Maximum recent steps to return (default 40, range 1–200).',
           },
+          device_id: {
+            type: 'string',
+            description:
+              'Optional device ID filter (omit or "all" to aggregate across all synced devices).',
+          },
         },
       },
       annotations: {
@@ -228,6 +256,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
             maximum: MAX_STEPS_MAX,
             description: 'Maximum recent steps to return (default 40, range 1–200).',
           },
+          device_id: {
+            type: 'string',
+            description:
+              'Optional device ID filter (omit or "all" to aggregate across all synced devices).',
+          },
         },
       },
       annotations: {
@@ -248,6 +281,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 function parseToolArgs(rawArgs: unknown): {
   conversationId?: string;
   maxSteps?: number;
+  deviceId?: string;
   error?: string;
 } {
   const args =
@@ -261,6 +295,14 @@ function parseToolArgs(rawArgs: unknown): {
       return { error: 'Invalid conversation_id: expected a string.' };
     }
     conversationId = args.conversation_id;
+  }
+
+  let deviceId: string | undefined;
+  if (args.device_id !== undefined) {
+    if (typeof args.device_id !== 'string') {
+      return { error: 'Invalid device_id: expected a string.' };
+    }
+    deviceId = args.device_id;
   }
 
   let maxSteps: number | undefined;
@@ -278,7 +320,7 @@ function parseToolArgs(rawArgs: unknown): {
     maxSteps = Math.floor(args.max_steps);
   }
 
-  return { conversationId, maxSteps };
+  return { conversationId, maxSteps, deviceId };
 }
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -309,7 +351,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   try {
-    const stats = getConversationStats(parsed.conversationId, parsed.maxSteps);
+    const stats = getConversationStats(
+      parsed.conversationId,
+      parsed.maxSteps,
+      parsed.deviceId,
+    );
     if (name === 'open_cache_monitor') {
       return {
         content: [
@@ -351,10 +397,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 });
 
 async function main(): Promise<void> {
-  const dataDir = parseDataDirArg(process.argv.slice(2));
+  const { dataDir, hubConfig } = parseCliArgs(process.argv.slice(2));
   if (dataDir) {
     setDataDir(dataDir);
   }
+  setHubClientConfig(hubConfig);
 
   const bgSync = startBackgroundSync();
   const cleanup = () => {
