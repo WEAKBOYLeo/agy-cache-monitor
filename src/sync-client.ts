@@ -79,6 +79,13 @@ function readJsonSafe<T>(filePath: string): T | null {
   }
 }
 
+function sleepSync(ms: number): void {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    // brief synchronous backoff for Windows rename EPERM/EBUSY
+  }
+}
+
 function writeJsonAtomic(filePath: string, payload: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -91,7 +98,27 @@ function writeJsonAtomic(filePath: string, payload: unknown): void {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
-    fs.renameSync(tmpPath, filePath);
+
+    let renamed = false;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'EPERM' || code === 'EBUSY') {
+          sleepSync(15 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!renamed) {
+      throw lastErr;
+    }
   } finally {
     if (fd !== null) {
       try {
