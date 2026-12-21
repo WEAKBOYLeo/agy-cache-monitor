@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
   getDocumentTheme,
 } from '@modelcontextprotocol/ext-apps';
+import { normalizeModelName } from './sync-types.js';
 import type {
   CacheStatsResult,
   ConversationSummaryItem,
@@ -650,7 +651,7 @@ function convRowHtml(conv: ConversationSummaryItem): string {
     <div class="conv-main">
       <div class="conv-title" title="${escapeHtml(conv.title)}">${escapeHtml(conv.title)}</div>
       <div class="conv-sub mono">
-        <span class="model-tag"><span class="tt-dot" style="background:${getModelColor(conv.model)}"></span>${escapeHtml(conv.model || 'unknown')}</span>
+        <span class="model-tag"><span class="tt-dot" style="background:${getModelColor(normalizeModelName(conv.model))}"></span>${escapeHtml(conv.model || 'unknown')}</span>
         ${devTag}
         <span>${escapeHtml(fmtUtc8Short(conv.updatedAt))} UTC+8</span>
         <span>${conv.stepCount} 步</span>
@@ -1027,13 +1028,18 @@ function renderModelList(models: AggregatedModel[]): void {
 function renderRecentConvs(stats: CacheStatsResult): void {
   const nowMs = Date.now();
   const maxDays = MAX_RANGE_DAYS[activeRange];
-  let items = stats.conversations.filter((conv) =>
-    activeRange === '24h'
-      ? nowMs - conv.mtimeMs <= 24 * MS_PER_HOUR
-      : daysAgoOf(conv.localDate, stats.todayDate) <= maxDays,
-  );
+  const weekStartDate = stats.weeklyTrends[0]?.startDate || '';
+  let items = stats.conversations.filter((conv) => {
+    if (activeRange === '24h') {
+      return nowMs - conv.mtimeMs <= 24 * MS_PER_HOUR;
+    }
+    if (activeRange === '15w' && weekStartDate) {
+      return conv.localDate >= weekStartDate;
+    }
+    return daysAgoOf(conv.localDate, stats.todayDate) <= maxDays;
+  });
   if (selectedModel) {
-    items = items.filter((conv) => conv.model === selectedModel);
+    items = items.filter((conv) => normalizeModelName(conv.model) === selectedModel);
   }
   items = [...items].sort((a, b) => b.totalTokens - a.totalTokens);
   const list = items.slice(0, 5);

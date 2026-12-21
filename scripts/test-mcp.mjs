@@ -550,17 +550,78 @@ async function testTimeBucketsAndWeeklyDedup() {
   fs.mkdirSync(tmpBrain, { recursive: true });
   fs.mkdirSync(tmpData, { recursive: true });
 
+  const formatDateInTz = (ms, timeZone) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+  const dateKeyToUtcMs = (dk) =>
+    Date.UTC(Number(dk.slice(0, 4)), Number(dk.slice(5, 7)) - 1, Number(dk.slice(8, 10)));
+  const utcMsToDateKey = (ms) => new Date(ms).toISOString().slice(0, 10);
+
   try {
     // Use Asia/Kolkata (UTC+05:30) to verify minute-precision timezone offset handling
     const nowMs = Date.now();
     const twoHoursAgo = new Date(nowMs - 2 * 3_600_000).toISOString();
     const oneDayAgo = new Date(nowMs - 26 * 3_600_000).toISOString();
 
-    // Same conversation active across 2 distinct days within the latest week
-    writeFakeTranscript(tmpBrain, 'conv-multiday', '跨天同周对话', [
+    const todayIst = formatDateInTz(nowMs, 'Asia/Kolkata');
+    const todayIstUtcMs = dateKeyToUtcMs(todayIst);
+    const mondayOffset = (new Date(todayIstUtcMs).getUTCDay() + 6) % 7;
+    const currentMondayMs = todayIstUtcMs - mondayOffset * 86_400_000;
+    const prevPrevMondayKey = utcMsToDateKey(currentMondayMs - 14 * 86_400_000);
+    const prevPrevSundayKey = utcMsToDateKey(currentMondayMs - 8 * 86_400_000);
+    const prevMondayKey = utcMsToDateKey(currentMondayMs - 7 * 86_400_000);
+    const prevWednesdayKey = utcMsToDateKey(currentMondayMs - 5 * 86_400_000);
+    const prevSundayKey = utcMsToDateKey(currentMondayMs - 1 * 86_400_000);
+    const currentMondayKey = utcMsToDateKey(currentMondayMs);
+
+    // 24h rolling window boundary
+    writeFakeTranscript(tmpBrain, 'conv-24h', '24h 窗口边界对话', [
       { uncached: 1000, cacheRead: 2000, output: 100, createdAt: oneDayAgo },
       { uncached: 500, cacheRead: 3500, output: 100, createdAt: twoHoursAgo },
     ]);
+
+    // Same conversation spanning two distinct days in the previous Monday–Sunday week
+    writeFakeTranscript(tmpBrain, 'conv-prev-week', '上周跨天同周对话', [
+      {
+        uncached: 400,
+        cacheRead: 600,
+        output: 100,
+        createdAt: `${prevMondayKey}T12:00:00+05:30`,
+      },
+      {
+        uncached: 200,
+        cacheRead: 800,
+        output: 100,
+        createdAt: `${prevWednesdayKey}T12:00:00+05:30`,
+      },
+    ]);
+
+    // Boundary check (outside last-24h window): Sunday -> Monday must fall into distinct weeks
+    writeFakeTranscript(tmpBrain, 'conv-week-boundary', '周日周一边界对话', [
+      {
+        uncached: 100,
+        cacheRead: 200,
+        output: 50,
+        createdAt: `${prevPrevSundayKey}T12:00:00+05:30`,
+      },
+      {
+        uncached: 300,
+        cacheRead: 400,
+        output: 50,
+        createdAt: `${prevMondayKey}T12:00:00+05:30`,
+      },
+    ]);
+
+    const oneDayAgoDate = formatDateInTz(nowMs - 26 * 3_600_000, 'Asia/Kolkata');
+    const twoHoursAgoDate = formatDateInTz(nowMs - 2 * 3_600_000, 'Asia/Kolkata');
+    const prevWeekExtraFrom24h =
+      (oneDayAgoDate >= prevMondayKey && oneDayAgoDate <= prevSundayKey ? 3100 : 0) +
+      (twoHoursAgoDate >= prevMondayKey && twoHoursAgoDate <= prevSundayKey ? 4100 : 0);
+    const prevWeekExtraConv = prevWeekExtraFrom24h > 0 ? 1 : 0;
 
     await withClient(
       [`--data-dir=${tmpData}`],
@@ -570,13 +631,58 @@ async function testTimeBucketsAndWeeklyDedup() {
         const sc = res.structuredContent;
         assert.equal(sc.timezone, 'Asia/Kolkata');
 
-        const latestWeek = sc.weeklyTrends[sc.weeklyTrends.length - 1];
+        assert.equal(sc.weeklyTrends.length, 15, 'weeklyTrends must contain 15 weeks');
+        for (let i = 0; i < sc.weeklyTrends.length; i += 1) {
+          const w = sc.weeklyTrends[i];
+          const startUtc = dateKeyToUtcMs(w.startDate);
+          const endUtc = dateKeyToUtcMs(w.endDate);
+          assert.equal(
+            new Date(startUtc).getUTCDay(),
+            1,
+            `week ${i} startDate (${w.startDate}) must be Monday`,
+          );
+          assert.equal(
+            new Date(endUtc).getUTCDay(),
+            0,
+            `week ${i} endDate (${w.endDate}) must be Sunday`,
+          );
+          assert.equal(
+            endUtc - startUtc,
+            6 * 86_400_000,
+            `week ${i} must span exactly 7 calendar days (Mon-Sun)`,
+          );
+          if (i > 0) {
+            const prevStartUtc = dateKeyToUtcMs(sc.weeklyTrends[i - 1].startDate);
+            assert.equal(
+              startUtc - prevStartUtc,
+              7 * 86_400_000,
+              `week ${i} must start exactly 7 days after week ${i - 1}`,
+            );
+          }
+        }
+
+        const latestWeek = sc.weeklyTrends[14];
+        const prevWeek = sc.weeklyTrends[13];
+        const prevPrevWeek = sc.weeklyTrends[12];
+        assert.ok(
+          sc.todayDate >= latestWeek.startDate && sc.todayDate <= latestWeek.endDate,
+          `todayDate (${sc.todayDate}) must fall inside latest week (${latestWeek.startDate}..${latestWeek.endDate})`,
+        );
+
+        assert.equal(prevPrevWeek.startDate, prevPrevMondayKey);
+        assert.equal(prevPrevWeek.endDate, prevPrevSundayKey);
+        assert.equal(prevWeek.startDate, prevMondayKey);
+        assert.equal(prevWeek.endDate, prevSundayKey);
+        assert.equal(latestWeek.startDate, currentMondayKey);
+
+        assert.equal(prevPrevWeek.conversationCount, 1);
+        assert.equal(prevPrevWeek.totalTokens, 350);
         assert.equal(
-          latestWeek.conversationCount,
-          1,
+          prevWeek.conversationCount,
+          2 + prevWeekExtraConv,
           'weekly conversationCount must deduplicate a conversation spanning multiple days',
         );
-        assert.equal(latestWeek.totalTokens, 7200);
+        assert.equal(prevWeek.totalTokens, 2950 + prevWeekExtraFrom24h);
 
         const last24hTokens = sc.last24hTrends.reduce((s, p) => s + p.totalTokens, 0);
         assert.equal(
@@ -587,7 +693,91 @@ async function testTimeBucketsAndWeeklyDedup() {
       },
     );
 
-    console.log('5. Time-Bucket, Half-Hour TZ & Weekly Dedup test PASSED');
+    console.log('5. Time-Bucket, Half-Hour TZ, Monday Weeks & Weekly Dedup test PASSED');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function testModelThinkingIntensityMerging() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-model-merge-'));
+  const tmpBrain = path.join(tmpRoot, 'brain');
+  const tmpData = path.join(tmpRoot, 'data');
+  fs.mkdirSync(tmpBrain, { recursive: true });
+  fs.mkdirSync(tmpData, { recursive: true });
+
+  try {
+    const nowIso = new Date().toISOString();
+    writeFakeTranscript(tmpBrain, 'conv-m1', '多思考强度合并测试 1', [
+      { uncached: 100, cacheRead: 200, output: 50, model: 'gemini-4-neon-low', createdAt: nowIso },
+      { uncached: 150, cacheRead: 250, output: 50, model: 'gemini-4-neon-medium', createdAt: nowIso },
+      { uncached: 200, cacheRead: 300, output: 50, model: 'gemini-4-neon-high', createdAt: nowIso },
+      { uncached: 250, cacheRead: 350, output: 50, model: 'gemini-4-neon-xhigh', createdAt: nowIso },
+      { uncached: 300, cacheRead: 400, output: 100, model: 'claude-opus-5-5-high', createdAt: nowIso },
+    ]);
+    writeFakeTranscript(tmpBrain, 'conv-m2', '多思考强度合并测试 2', [
+      { uncached: 100, cacheRead: 400, output: 100, model: 'claude-opus-5-5-medium', createdAt: nowIso },
+      { uncached: 50, cacheRead: 150, output: 25, model: 'gemini-4-neon-high', createdAt: nowIso },
+    ]);
+
+    await withClient([`--data-dir=${tmpData}`], { AGY_BRAIN_DIR: tmpBrain }, async (client) => {
+      const res = await client.callTool({
+        name: 'get_cache_stats',
+        arguments: { conversation_id: 'conv-m1' },
+      });
+      const sc = res.structuredContent;
+
+      assert.equal(
+        sc.modelUsage.length,
+        2,
+        `expected 2 merged models, got: ${sc.modelUsage.map((m) => m.model).join(', ')}`,
+      );
+      const neon = sc.modelUsage.find((m) => m.model === 'gemini-4-neon');
+      const opus = sc.modelUsage.find((m) => m.model === 'claude-opus-5-5');
+      assert.ok(neon, 'gemini-4-neon must exist in modelUsage');
+      assert.ok(opus, 'claude-opus-5-5 must exist in modelUsage');
+
+      assert.equal(neon.stepCount, 5);
+      assert.equal(neon.conversationCount, 2);
+      assert.equal(neon.totalInput, 100 + 200 + 150 + 250 + 200 + 300 + 250 + 350 + 50 + 150);
+      assert.equal(neon.totalOutput, 225);
+      assert.equal(neon.totalTokens, 2225);
+
+      assert.equal(opus.stepCount, 2);
+      assert.equal(opus.conversationCount, 2);
+      assert.equal(opus.totalInput, 300 + 400 + 100 + 400);
+      assert.equal(opus.totalOutput, 200);
+      assert.equal(opus.totalTokens, 1400);
+
+      // Verify daily, hourly, and weekly model maps are also merged
+      assert.deepEqual(Object.keys(sc.todaySummary.models).sort(), [
+        'claude-opus-5-5',
+        'gemini-4-neon',
+      ]);
+      const latestWeek = sc.weeklyTrends[sc.weeklyTrends.length - 1];
+      assert.deepEqual(Object.keys(latestWeek.models).sort(), [
+        'claude-opus-5-5',
+        'gemini-4-neon',
+      ]);
+      const activeHour = sc.todayHourlyTrends.find((h) => h.totalTokens > 0);
+      assert.ok(activeHour, 'expected an active hour in todayHourlyTrends');
+      assert.deepEqual(Object.keys(activeHour.models).sort(), [
+        'claude-opus-5-5',
+        'gemini-4-neon',
+      ]);
+
+      // Raw model strings must be preserved on recentSteps for detail inspection
+      const rawStepModels = sc.recentSteps.map((s) => s.model);
+      assert.deepEqual(rawStepModels, [
+        'gemini-4-neon-low',
+        'gemini-4-neon-medium',
+        'gemini-4-neon-high',
+        'gemini-4-neon-xhigh',
+        'claude-opus-5-5-high',
+      ]);
+    });
+
+    console.log('6. Model Thinking-Intensity Merging test PASSED');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -726,9 +916,10 @@ async function main() {
   await testV1Migration();
   await testLiveAppendAndParserEdgeCases();
   await testTimeBucketsAndWeeklyDedup();
+  await testModelThinkingIntensityMerging();
   await testErrorPathsAndRecovery();
   await testConcurrentMultiProcessWrites();
-  console.log('\nAll 7 MCP E2E & regression test suites PASSED!');
+  console.log('\nAll 8 MCP E2E & regression test suites PASSED!');
 }
 
 main().catch((err) => {

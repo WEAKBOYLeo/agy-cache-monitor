@@ -140,3 +140,13 @@ export function sanitizeDeviceId(raw: string): string {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]+/g, '_');
   return cleaned.slice(0, 64) || 'unknown-device';
 }
+
+const THINKING_INTENSITY_SUFFIX_RE =
+  /(?:\s*\((?:extra[-_\s]?high|xhigh|high|medium|low|minimal)\)|-(?:extra[-_]?high|xhigh|high|medium|low|minimal))$/i;
+
+export function normalizeModelName(rawModel: string | null | undefined): string {
+  const trimmed = typeof rawModel === 'string' ? rawModel.trim() : '';
+  if (!trimmed) return 'unknown';
+  const stripped = trimmed.replace(THINKING_INTENSITY_SUFFIX_RE, '').trim();
+  return stripped || trimmed;
+}

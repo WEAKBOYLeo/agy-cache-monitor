@@ -9,6 +9,7 @@ import {
 } from './sync-client.js';
 import {
   isNewerConversation,
+  normalizeModelName,
   type DailyBucket,
   type DeviceInfo,
   type ModelUsageBucket,
@@ -16,6 +17,8 @@ import {
   type StepMetric,
   type SyncStatus,
 } from './sync-types.js';
+
+export { normalizeModelName };
 
 export type {
   DailyBucket,
@@ -230,6 +233,7 @@ const HOURLY_RETENTION_HOURS = 48;
 const DAILY_RETENTION_DAYS = 120;
 const DEFAULT_DAILY_TREND_DAYS = 105;
 const WEEKLY_BUCKET_DAYS = 7;
+const WEEKLY_TREND_WEEKS = 15;
 const MAX_WATCHED_CONVERSATIONS = 5;
 const SYNC_DEBOUNCE_MS = 2_000;
 const FALLBACK_SYNC_INTERVAL_MS = 15_000;
@@ -417,6 +421,25 @@ function utcMsToHourKey(ms: number): string {
   )}T${pad2(d.getUTCHours())}`;
 }
 
+function dateKeyToUtcMs(dateKey: string): number {
+  return Date.UTC(
+    Number(dateKey.slice(0, 4)),
+    Number(dateKey.slice(5, 7)) - 1,
+    Number(dateKey.slice(8, 10)),
+  );
+}
+
+function utcMsToDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(
+    d.getUTCDate(),
+  )}`;
+}
+
+function mondayOffsetOf(dateKey: string): number {
+  return (new Date(dateKeyToUtcMs(dateKey)).getUTCDay() + 6) % 7;
+}
+
 function formatLocalDate(date: Date): string {
   return getTzParts(date.getTime()).dateKey;
 }
@@ -526,7 +549,7 @@ function mergeModelBucket(
   model: string,
   src: Partial<ModelUsageBucket>,
 ): void {
-  const key = model || 'unknown';
+  const key = normalizeModelName(model);
   let target = targetMap[key];
   if (!target) {
     target = createEmptyModelBucket();
@@ -1937,12 +1960,23 @@ function buildWeeklyTrends(
   dailyTrends: DailyTrendPoint[],
   convIdsByDate: Map<string, Set<string>>,
 ): WeeklyTrendPoint[] {
+  const dayByDate = new Map<string, DailyTrendPoint>();
+  for (const day of dailyTrends) {
+    dayByDate.set(day.date, day);
+  }
+  const todayDate =
+    dailyTrends.length > 0
+      ? dailyTrends[dailyTrends.length - 1].date
+      : formatLocalDate(new Date());
+  const currentMondayMs =
+    dateKeyToUtcMs(todayDate) - mondayOffsetOf(todayDate) * MS_PER_DAY;
+
   const weeks: WeeklyTrendPoint[] = [];
-  for (let end = dailyTrends.length; end > 0; end -= WEEKLY_BUCKET_DAYS) {
-    const start = Math.max(0, end - WEEKLY_BUCKET_DAYS);
-    const chunk = dailyTrends.slice(start, end);
-    const startDate = chunk[0].date;
-    const endDate = chunk[chunk.length - 1].date;
+  for (let w = WEEKLY_TREND_WEEKS - 1; w >= 0; w -= 1) {
+    const weekStartMs = currentMondayMs - w * WEEKLY_BUCKET_DAYS * MS_PER_DAY;
+    const weekEndMs = weekStartMs + (WEEKLY_BUCKET_DAYS - 1) * MS_PER_DAY;
+    const startDate = utcMsToDateKey(weekStartMs);
+    const endDate = utcMsToDateKey(weekEndMs);
     const weekConvIds = new Set<string>();
     const point: WeeklyTrendPoint = {
       startDate,
@@ -1959,7 +1993,10 @@ function buildWeeklyTrends(
       conversationCount: 0,
       models: {},
     };
-    for (const day of chunk) {
+    for (let d = 0; d < WEEKLY_BUCKET_DAYS; d += 1) {
+      const dayKey = utcMsToDateKey(weekStartMs + d * MS_PER_DAY);
+      const day = dayByDate.get(dayKey);
+      if (!day) continue;
       point.totalInput += day.totalInput;
       point.totalCacheRead += day.totalCacheRead;
       point.totalUncachedInput += day.totalUncachedInput;
@@ -1967,7 +2004,7 @@ function buildWeeklyTrends(
       point.totalTokens += day.totalTokens;
       point.stepCount += day.stepCount;
       point.coldCacheCount += day.coldCacheCount;
-      const dayConvIds = convIdsByDate.get(day.date);
+      const dayConvIds = convIdsByDate.get(dayKey);
       if (dayConvIds) {
         for (const id of dayConvIds) {
           weekConvIds.add(id);
@@ -1980,7 +2017,7 @@ function buildWeeklyTrends(
     point.conversationCount = weekConvIds.size;
     point.hitRate =
       point.totalInput > 0 ? point.totalCacheRead / point.totalInput : null;
-    weeks.unshift(point);
+    weeks.push(point);
   }
   return weeks;
 }
@@ -2003,7 +2040,7 @@ function buildModelUsage(
   for (const conv of conversations) {
     const entries = getConversationModelEntries(conv);
     for (const [rawModel, src] of entries) {
-      const model = rawModel || 'unknown';
+      const model = normalizeModelName(rawModel);
       const normalized = normalizeModelBucket(src);
       if (normalized.stepCount === 0 && normalized.totalTokens === 0) continue;
 
