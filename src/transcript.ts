@@ -166,6 +166,7 @@ export interface PersistenceInfo {
 export interface CacheStatsResult {
   generatedAt: string;
   brainDir: string;
+  brainDirs?: string[];
   timezone: string;
   todayDate: string;
   todaySummary: DailyTrendPoint;
@@ -253,10 +254,63 @@ const parsedStepsCache = new Map<
   { mtimeMs: number; size: number; steps: StepMetric[] }
 >();
 
+const convBrainDirMap = new Map<string, string>();
+
+function normalizePathKey(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathKey(a) === normalizePathKey(b);
+}
+
+function getDefaultDesktopDataDir(): string {
+  return path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity',
+    'plugin_data',
+    'cache-monitor',
+  );
+}
+
+function getDefaultCliDataDir(): string {
+  return path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity-cli',
+    'plugin_data',
+    'cache-monitor',
+  );
+}
+
+function hasExistingStoreOrHub(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, 'hub.json')) ||
+    fs.existsSync(path.join(dir, 'history.json'))
+  );
+}
+
+function resolveCanonicalDataDir(rawDir: string): string {
+  const resolved = path.resolve(rawDir);
+  if (process.env.CACHE_MONITOR_DISABLE_UNIFIED_DATA_DIR === '1') {
+    return resolved;
+  }
+  if (!pathsEqual(resolved, getDefaultCliDataDir())) {
+    return resolved;
+  }
+  const desktopDataDir = getDefaultDesktopDataDir();
+  if (fs.existsSync(desktopDataDir) || !hasExistingStoreOrHub(resolved)) {
+    return desktopDataDir;
+  }
+  return resolved;
+}
+
 export function setDataDir(dir: string): void {
   const trimmed = dir.trim();
   if (!trimmed) return;
-  const resolved = path.resolve(trimmed);
+  const resolved = resolveCanonicalDataDir(trimmed);
   if (customDataDir !== resolved) {
     customDataDir = resolved;
     cachedStore = null;
@@ -272,26 +326,85 @@ export function getDataDir(): string {
     return customDataDir;
   }
   if (process.env.CACHE_MONITOR_DATA_DIR?.trim()) {
-    return path.resolve(process.env.CACHE_MONITOR_DATA_DIR.trim());
+    return resolveCanonicalDataDir(process.env.CACHE_MONITOR_DATA_DIR.trim());
   }
-  return path.join(
-    os.homedir(),
-    '.gemini',
-    'antigravity',
-    'plugin_data',
-    'cache-monitor',
-  );
+  return getDefaultDesktopDataDir();
 }
 
 export function getHistoryFilePath(): string {
   return path.join(getDataDir(), 'history.json');
 }
 
+export function getBrainDirs(): string[] {
+  const rawEnv = process.env.AGY_BRAIN_DIR?.trim();
+  const candidates = rawEnv
+    ? rawEnv
+        .split(path.delimiter)
+        .map((segment) => segment.trim())
+        .filter((segment) => segment.length > 0)
+        .map((segment) => path.resolve(segment))
+    : [
+        path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
+        path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain'),
+      ];
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const dir of candidates) {
+    const key = normalizePathKey(dir);
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(dir);
+    }
+  }
+  return result.length > 0
+    ? result
+    : [path.join(os.homedir(), '.gemini', 'antigravity', 'brain')];
+}
+
 export function getBrainDir(): string {
-  return (
-    process.env.AGY_BRAIN_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain')
-  );
+  return getBrainDirs()[0];
+}
+
+function findTranscriptPath(
+  convId: string,
+  brainDirs: string[],
+): { filePath: string; stat: fs.Stats; brainDir: string } | null {
+  const preferred = convBrainDirMap.get(convId);
+  const orderedDirs: string[] = [];
+  if (preferred && brainDirs.some((d) => pathsEqual(d, preferred))) {
+    orderedDirs.push(preferred);
+  }
+  for (const dir of brainDirs) {
+    if (!preferred || !pathsEqual(dir, preferred)) {
+      orderedDirs.push(dir);
+    }
+  }
+
+  let best: { filePath: string; stat: fs.Stats; brainDir: string } | null = null;
+  for (const dir of orderedDirs) {
+    const filePath = path.join(
+      dir,
+      convId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) continue;
+      if (
+        !best ||
+        stat.mtimeMs > best.stat.mtimeMs ||
+        (stat.mtimeMs === best.stat.mtimeMs && stat.size > best.stat.size)
+      ) {
+        best = { filePath, stat, brainDir: dir };
+      }
+    } catch {
+      // ignore missing/unreadable candidate
+    }
+  }
+  return best;
 }
 
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
@@ -1521,28 +1634,38 @@ function toPersistedConversation(
 
 export function syncTranscripts(): PersistedStore {
   const store = loadStore();
-  const brainDir = getBrainDir();
+  const brainDirs = getBrainDirs();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   let dirty = false;
   const locallyTouchedIds = new Set<string>();
 
-  let dirEntries: fs.Dirent[] = [];
-  let brainReadable = true;
-  try {
-    dirEntries = fs.readdirSync(brainDir, { withFileTypes: true });
-  } catch {
-    brainReadable = false;
-  }
+  let readableDirs = 0;
+  let hadUnexpectedDirError = false;
+  const transientIds = new Set<string>();
+  const liveCandidates = new Map<
+    string,
+    { filePath: string; stat: fs.Stats; brainDir: string }
+  >();
 
-  const seenIds = new Set<string>();
+  for (const dir of brainDirs) {
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+      readableDirs += 1;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        hadUnexpectedDirError = true;
+      }
+      continue;
+    }
 
-  if (brainReadable) {
     for (const dirent of dirEntries) {
       if (!dirent.isDirectory()) continue;
       const id = dirent.name;
       const filePath = path.join(
-        brainDir,
+        dir,
         id,
         '.system_generated',
         'logs',
@@ -1556,12 +1679,28 @@ export function syncTranscripts(): PersistedStore {
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code !== 'ENOENT' && code !== 'ENOTDIR') {
           // Transient I/O or permission error: preserve existing record instead of marking deleted
-          seenIds.add(id);
+          transientIds.add(id);
         }
         continue;
       }
 
-      seenIds.add(id);
+      const prev = liveCandidates.get(id);
+      if (
+        !prev ||
+        stat.mtimeMs > prev.stat.mtimeMs ||
+        (stat.mtimeMs === prev.stat.mtimeMs && stat.size > prev.stat.size)
+      ) {
+        liveCandidates.set(id, { filePath, stat, brainDir: dir });
+      }
+    }
+  }
+
+  const brainReadable = readableDirs > 0;
+
+  if (brainReadable) {
+    for (const [id, candidate] of liveCandidates.entries()) {
+      convBrainDirMap.set(id, candidate.brainDir);
+      const { filePath, stat } = candidate;
       const existing = store.conversations[id];
       const needsReparse =
         !existing ||
@@ -1591,12 +1730,19 @@ export function syncTranscripts(): PersistedStore {
       }
     }
 
-    for (const conv of Object.values(store.conversations)) {
-      if (!conv.deleted && !seenIds.has(conv.id)) {
-        conv.deleted = true;
-        conv.deletedAt = nowIso;
-        locallyTouchedIds.add(conv.id);
-        dirty = true;
+    if (!hadUnexpectedDirError) {
+      for (const conv of Object.values(store.conversations)) {
+        if (
+          !conv.deleted &&
+          !liveCandidates.has(conv.id) &&
+          !transientIds.has(conv.id)
+        ) {
+          conv.deleted = true;
+          conv.deletedAt = nowIso;
+          convBrainDirMap.delete(conv.id);
+          locallyTouchedIds.add(conv.id);
+          dirty = true;
+        }
       }
     }
   }
@@ -1705,8 +1851,10 @@ export function startBackgroundSync(): BackgroundSyncHandle {
   const refreshWatchers = (store: PersistedStore) => {
     if (stopped) return;
     const desired = new Set<string>();
-    const brainDir = getBrainDir();
-    ensureWatcher(brainDir, desired);
+    const brainDirs = getBrainDirs();
+    for (const dir of brainDirs) {
+      ensureWatcher(dir, desired);
+    }
 
     const activeRecent = Object.values(store.conversations)
       .filter((c) => !c.deleted)
@@ -1714,8 +1862,19 @@ export function startBackgroundSync(): BackgroundSyncHandle {
       .slice(0, MAX_WATCHED_CONVERSATIONS);
 
     for (const conv of activeRecent) {
-      const logsDir = path.join(brainDir, conv.id, '.system_generated', 'logs');
-      ensureWatcher(logsDir, desired);
+      const ownerDir = convBrainDirMap.get(conv.id);
+      if (ownerDir) {
+        const logsDir = path.join(ownerDir, conv.id, '.system_generated', 'logs');
+        ensureWatcher(logsDir, desired);
+        continue;
+      }
+      for (const dir of brainDirs) {
+        const logsDir = path.join(dir, conv.id, '.system_generated', 'logs');
+        if (fs.existsSync(logsDir)) {
+          ensureWatcher(logsDir, desired);
+          break;
+        }
+      }
     }
 
     for (const [dirPath, watcher] of watchers.entries()) {
@@ -2115,7 +2274,8 @@ export function getConversationStats(
   maxSteps = DEFAULT_MAX_STEPS,
   deviceId?: string,
 ): CacheStatsResult {
-  const brainDir = getBrainDir();
+  const brainDirs = getBrainDirs();
+  const brainDir = brainDirs[0];
   const dataDir = getDataDir();
   const store = syncTranscripts();
   void triggerHubSync(dataDir, () => store.conversations, 2_000);
@@ -2261,6 +2421,7 @@ export function getConversationStats(
     return {
       generatedAt: new Date().toISOString(),
       brainDir,
+      brainDirs,
       timezone,
       todayDate,
       todaySummary,
@@ -2315,34 +2476,28 @@ export function getConversationStats(
     ) {
       recentSteps = cached.steps.slice(-safeMaxSteps);
     } else {
-      const diskPath = path.join(
-        brainDir,
-        selected.id,
-        '.system_generated',
-        'logs',
-        'transcript.jsonl',
-      );
-      try {
-        const stat = fs.statSync(diskPath);
-        if (stat.isFile()) {
+      const found = findTranscriptPath(selected.id, brainDirs);
+      if (found) {
+        try {
           const fullParsed = parseTranscriptFile(
             selected.id,
-            diskPath,
-            stat.mtimeMs,
-            stat.size,
+            found.filePath,
+            found.stat.mtimeMs,
+            found.stat.size,
             MAX_STEPS_LIMIT,
           );
           if (fullParsed) {
+            convBrainDirMap.set(selected.id, found.brainDir);
             parsedStepsCache.set(selected.id, {
-              mtimeMs: stat.mtimeMs,
-              size: stat.size,
+              mtimeMs: found.stat.mtimeMs,
+              size: found.stat.size,
               steps: fullParsed.steps,
             });
             recentSteps = fullParsed.steps.slice(-safeMaxSteps);
           }
+        } catch {
+          // fallback to persisted recentSteps
         }
-      } catch {
-        // fallback to persisted recentSteps
       }
     }
   }
@@ -2353,6 +2508,7 @@ export function getConversationStats(
   return {
     generatedAt: new Date().toISOString(),
     brainDir,
+    brainDirs,
     timezone,
     todayDate,
     todaySummary,

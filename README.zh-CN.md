@@ -146,7 +146,7 @@ $$\text{Cache Hit Rate} = \frac{\text{cache\_read\_tokens}}{\text{cache\_read\_t
 
 | 环境变量 / 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `AGY_BRAIN_DIR` | `~/.gemini/antigravity/brain` | 自定义扫描 Antigravity 对话日志的根目录。 |
+| `AGY_BRAIN_DIR` | `~/.gemini/antigravity/brain` 与 `~/.gemini/antigravity-cli/brain` | 自定义扫描 Antigravity 对话日志的根目录。支持使用 `:`（Linux/macOS）或 `;`（Windows）分隔多个目录。 |
 | `AGY_TIMEZONE` | `Asia/Shanghai` | 用于小时、按日、按周聚合的 IANA 时区名称（无效时回退至固定 UTC+8）。 |
 | `CACHE_MONITOR_DATA_DIR` | `~/.gemini/antigravity/plugin_data/cache-monitor` | 自定义 `history.json` 持久化目录（也可通过 `--data-dir=<path>` 指定）。 |
 | `CACHE_MONITOR_NODE_BIN` | 自动探测 | 显式指定 Linux/macOS 启动脚本使用的 `node` 可执行文件路径。 |

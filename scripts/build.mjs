@@ -69,14 +69,27 @@ if [[ -n "\${NODE_EXTRA_CA_CERTS:-}" && ! -f "\${NODE_EXTRA_CA_CERTS}" ]]; then
   unset NODE_EXTRA_CA_CERTS
 fi
 
+is_supported_node() {
+  local bin="$1"
+  local major
+  major="$("$bin" -p 'parseInt(process.versions.node.split(".")[0], 10)' 2>/dev/null || echo 0)"
+  [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 22 ))
+}
+
 resolve_node_bin() {
   if [[ -n "\${CACHE_MONITOR_NODE_BIN:-}" && -x "\${CACHE_MONITOR_NODE_BIN}" ]]; then
     printf '%s\n' "\${CACHE_MONITOR_NODE_BIN}"
     return 0
   fi
+  local fallback_node=""
   if command -v node >/dev/null 2>&1; then
-    command -v node
-    return 0
+    local sys_node
+    sys_node="$(command -v node)"
+    if is_supported_node "$sys_node"; then
+      printf '%s\n' "$sys_node"
+      return 0
+    fi
+    fallback_node="$sys_node"
   fi
   local nvm_root="\${NVM_DIR:-\${HOME}/.nvm}"
   local candidate
@@ -87,8 +100,13 @@ resolve_node_bin() {
     "/opt/homebrew/bin/node" \\
     "/usr/local/bin/node"; do
     if [[ -x "$candidate" ]]; then
-      printf '%s\n' "$candidate"
-      return 0
+      if is_supported_node "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+      if [[ -z "$fallback_node" ]]; then
+        fallback_node="$candidate"
+      fi
     fi
   done
   local nvm_nodes=()
@@ -99,11 +117,33 @@ resolve_node_bin() {
     fi
   done
   if (( \${#nvm_nodes[@]} > 0 )); then
+    local sorted_nodes=()
+    local line
     if printf '%s\n' "\${nvm_nodes[@]}" | sort -V >/dev/null 2>&1; then
-      printf '%s\n' "\${nvm_nodes[@]}" | sort -V | tail -n 1
+      while IFS= read -r line; do
+        [[ -n "$line" ]] && sorted_nodes+=("$line")
+      done < <(printf '%s\n' "\${nvm_nodes[@]}" | sort -V)
     else
-      printf '%s\n' "\${nvm_nodes[@]}" | sort | tail -n 1
+      while IFS= read -r line; do
+        [[ -n "$line" ]] && sorted_nodes+=("$line")
+      done < <(printf '%s\n' "\${nvm_nodes[@]}" | sort)
     fi
+    local i
+    for (( i=\${#sorted_nodes[@]}-1; i>=0; i-- )); do
+      if is_supported_node "\${sorted_nodes[i]}"; then
+        printf '%s\n' "\${sorted_nodes[i]}"
+        return 0
+      fi
+    done
+    if [[ -n "$fallback_node" ]]; then
+      printf '%s\n' "$fallback_node"
+      return 0
+    fi
+    printf '%s\n' "\${sorted_nodes[\${#sorted_nodes[@]}-1]}"
+    return 0
+  fi
+  if [[ -n "$fallback_node" ]]; then
+    printf '%s\n' "$fallback_node"
     return 0
   fi
   return 1

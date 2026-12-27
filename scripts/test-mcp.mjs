@@ -130,30 +130,45 @@ function hasRealTranscripts() {
   if (process.env.CI === 'true' || process.env.FORCE_SYNTHETIC === '1') {
     return false;
   }
-  const brainDir =
-    process.env.AGY_BRAIN_DIR?.trim() ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-  if (!fs.existsSync(brainDir)) {
-    return false;
+  const rawEnv = process.env.AGY_BRAIN_DIR?.trim();
+  const brainDirs = rawEnv
+    ? rawEnv
+        .split(path.delimiter)
+        .map((segment) => segment.trim())
+        .filter((segment) => segment.length > 0)
+        .map((segment) => path.resolve(segment))
+    : [
+        path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
+        path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain'),
+      ];
+  for (const brainDir of brainDirs) {
+    if (!fs.existsSync(brainDir)) {
+      continue;
+    }
+    try {
+      const entries = fs.readdirSync(brainDir, { withFileTypes: true });
+      if (
+        entries.some(
+          (entry) =>
+            entry.isDirectory() &&
+            fs.existsSync(
+              path.join(
+                brainDir,
+                entry.name,
+                '.system_generated',
+                'logs',
+                'transcript.jsonl',
+              ),
+            ),
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore unreadable brain dir
+    }
   }
-  try {
-    const entries = fs.readdirSync(brainDir, { withFileTypes: true });
-    return entries.some(
-      (entry) =>
-        entry.isDirectory() &&
-        fs.existsSync(
-          path.join(
-            brainDir,
-            entry.name,
-            '.system_generated',
-            'logs',
-            'transcript.jsonl',
-          ),
-        ),
-    );
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 async function testProtocolAndRealData() {
@@ -910,6 +925,134 @@ async function testConcurrentMultiProcessWrites() {
   }
 }
 
+async function testMultiBrainDirsAndCliDataDirUnification() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-multi-brain-'));
+  const brainA = path.join(tmpRoot, 'brain-a');
+  const brainB = path.join(tmpRoot, 'brain-b');
+  const tmpData = path.join(tmpRoot, 'data');
+  const tmpHome = path.join(tmpRoot, 'fake-home');
+  fs.mkdirSync(brainA, { recursive: true });
+  fs.mkdirSync(brainB, { recursive: true });
+  fs.mkdirSync(tmpData, { recursive: true });
+
+  try {
+    const now = Date.now();
+    // 1. Explicit multi-dir AGY_BRAIN_DIR
+    writeFakeTranscript(
+      brainA,
+      'conv-a',
+      'Brain A conversation',
+      [{ uncached: 100, cacheRead: 300, output: 50 }],
+      { mtimeMs: now - 10_000 },
+    );
+    writeFakeTranscript(
+      brainB,
+      'conv-b',
+      'Brain B conversation',
+      [{ uncached: 200, cacheRead: 800, output: 100 }],
+      { mtimeMs: now - 5_000 },
+    );
+    writeFakeTranscript(
+      brainA,
+      'conv-dup',
+      'Duplicate older',
+      [{ uncached: 60, cacheRead: 20, output: 20 }],
+      { mtimeMs: now - 20_000 },
+    );
+    writeFakeTranscript(
+      brainB,
+      'conv-dup',
+      'Duplicate newer',
+      [{ uncached: 300, cacheRead: 500, output: 100 }],
+      { mtimeMs: now },
+    );
+
+    const multiEnv = { AGY_BRAIN_DIR: [brainA, brainB].join(path.delimiter) };
+    await withClient([`--data-dir=${tmpData}`], multiEnv, async (client) => {
+      const r1 = await client.callTool({ name: 'get_cache_stats', arguments: {} });
+      const sc1 = r1.structuredContent;
+      assert.equal(sc1.conversations.length, 3, 'must discover conversations across both brain dirs');
+      assert.deepEqual(
+        sc1.brainDirs,
+        [path.resolve(brainA), path.resolve(brainB)],
+        'brainDirs must list both configured directories',
+      );
+      const dup = sc1.conversations.find((c) => c.id === 'conv-dup');
+      assert.ok(dup, 'conv-dup must be present');
+      assert.equal(dup.title, 'Duplicate newer', 'conv-dup must pick the newer transcript');
+      assert.equal(dup.totalTokens, 900, 'conv-dup must use newer transcript tokens');
+      assert.equal(
+        sc1.globalSummary.totalTokens,
+        450 + 1100 + 900,
+        'globalSummary.totalTokens must equal exact sum across both dirs',
+      );
+
+      // Remove conv-b from brainB -> must be marked deleted while others stay active
+      fs.rmSync(path.join(brainB, 'conv-b'), { recursive: true, force: true });
+      const r2 = await client.callTool({ name: 'get_cache_stats', arguments: {} });
+      const sc2 = r2.structuredContent;
+      assert.equal(sc2.conversations.length, 3);
+      assert.equal(sc2.conversations.find((c) => c.id === 'conv-b')?.deleted, true);
+      assert.equal(sc2.conversations.find((c) => c.id === 'conv-a')?.deleted, false);
+      assert.equal(sc2.conversations.find((c) => c.id === 'conv-dup')?.deleted, false);
+    });
+
+    // 2. Default dual-brain discovery + CLI plugin_data unification (isolated fake HOME)
+    const desktopBrain = path.join(tmpHome, '.gemini', 'antigravity', 'brain');
+    const cliBrain = path.join(tmpHome, '.gemini', 'antigravity-cli', 'brain');
+    const desktopData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'cache-monitor');
+    const cliData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'cache-monitor');
+    fs.mkdirSync(desktopData, { recursive: true });
+    fs.mkdirSync(cliData, { recursive: true });
+    fs.writeFileSync(
+      path.join(desktopData, 'device.json'),
+      JSON.stringify({ deviceId: 'unified-dev', deviceName: 'unified-dev' }),
+      'utf8',
+    );
+    writeFakeTranscript(
+      desktopBrain,
+      'conv-desktop',
+      'Desktop conversation',
+      [{ uncached: 400, cacheRead: 600, output: 100 }],
+      { mtimeMs: now - 2_000 },
+    );
+    writeFakeTranscript(
+      cliBrain,
+      'conv-cli',
+      'CLI remote-control conversation',
+      [{ uncached: 500, cacheRead: 1500, output: 200 }],
+      { mtimeMs: now },
+    );
+
+    await withClient(
+      [`--data-dir=${cliData}`],
+      { HOME: tmpHome, USERPROFILE: tmpHome, AGY_BRAIN_DIR: '' },
+      async (client) => {
+        const res = await client.callTool({ name: 'get_cache_stats', arguments: {} });
+        const sc = res.structuredContent;
+        assert.equal(sc.conversations.length, 2, 'must discover desktop and CLI conversations');
+        assert.ok(sc.conversations.some((c) => c.id === 'conv-desktop'));
+        assert.ok(sc.conversations.some((c) => c.id === 'conv-cli'));
+        assert.equal(sc.globalSummary.totalTokens, 1100 + 2200);
+        assert.equal(
+          sc.persistence.filePath,
+          path.join(desktopData, 'history.json'),
+          'CLI default plugin_data dir must unify to desktop plugin_data dir',
+        );
+        assert.equal(
+          sc.sync.deviceId,
+          'unified-dev',
+          'unified data dir must inherit desktop device.json identity',
+        );
+      },
+    );
+
+    console.log('8. Multi-Brain Dirs & CLI Data Dir Unification test PASSED');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await testProtocolAndRealData();
   await testPersistenceAcrossDeletion();
@@ -919,7 +1062,8 @@ async function main() {
   await testModelThinkingIntensityMerging();
   await testErrorPathsAndRecovery();
   await testConcurrentMultiProcessWrites();
-  console.log('\nAll 8 MCP E2E & regression test suites PASSED!');
+  await testMultiBrainDirsAndCliDataDirUnification();
+  console.log('\nAll 9 MCP E2E & regression test suites PASSED!');
 }
 
 main().catch((err) => {

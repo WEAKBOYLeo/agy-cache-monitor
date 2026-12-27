@@ -80,7 +80,11 @@ function formatPercent(rate: number | null): string {
 
 function formatSummaryText(stats: CacheStatsResult): string {
   if (!stats.selectedId) {
-    return `No conversation transcripts found in ${stats.brainDir}.`;
+    const dirs =
+      stats.brainDirs && stats.brainDirs.length > 0
+        ? stats.brainDirs.join(', ')
+        : stats.brainDir;
+    return `No conversation transcripts found in ${dirs}.`;
   }
   const { summary, latestStep, todaySummary, globalSummary } = stats;
   const deletedNote =

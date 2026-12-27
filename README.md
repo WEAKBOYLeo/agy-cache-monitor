@@ -147,7 +147,7 @@ $$\text{Cache Hit Rate} = \frac{\text{cache\_read\_tokens}}{\text{cache\_read\_t
 
 | Option / Env Var | Default | Description |
 | :--- | :--- | :--- |
-| `AGY_BRAIN_DIR` | `~/.gemini/antigravity/brain` | Override the directory scanned for Antigravity conversation transcripts. |
+| `AGY_BRAIN_DIR` | `~/.gemini/antigravity/brain` and `~/.gemini/antigravity-cli/brain` | Override the directory(s) scanned for Antigravity conversation transcripts. Accepts multiple paths separated by `:` (Linux/macOS) or `;` (Windows). |
 | `AGY_TIMEZONE` | `Asia/Shanghai` | IANA timezone used for hourly, daily, and weekly bucket boundaries (falls back to UTC+8 if invalid). |
 | `CACHE_MONITOR_DATA_DIR` | `~/.gemini/antigravity/plugin_data/cache-monitor` | Override where `history.json` is stored (also configurable via `--data-dir=<path>`). |
 | `CACHE_MONITOR_NODE_BIN` | Auto-detected | Explicit path to the `node` binary used by the Linux/macOS launcher wrapper. |
